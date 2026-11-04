@@ -1,6 +1,6 @@
 'use client';
 
-import React, { use, useState, useMemo } from 'react';
+import React, { use, useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import Navbar from '@/components/Navbar';
 import ProductCard from '@/components/ProductCard';
@@ -13,18 +13,91 @@ import FloatingWidgets from '@/components/FloatingWidgets';
 import MobileBottomNav from '@/components/MobileBottomNav';
 import Footer from '@/components/Footer';
 import { useStore } from '@/context/StoreContext';
-import { ChevronRight, ArrowRight, ShieldCheck, Truck, Phone, ArrowUpDown, PackageSearch, Filter } from 'lucide-react';
+import { supabase, isSupabaseConfigured } from '@/lib/supabase';
+import { Category } from '@/types';
+import { ChevronRight, ArrowRight, ShieldCheck, Truck, Phone, ArrowUpDown, PackageSearch, Filter, Loader2 } from 'lucide-react';
 
 export default function CatalogSinglePage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = use(params);
-  const { categories, products } = useStore();
+  const { categories, products, isLoading } = useStore();
   const [activeBrand, setActiveBrand] = useState<string>('all');
+  const [fetchedCategory, setFetchedCategory] = useState<Category | null>(null);
+  const [isFetchingDirect, setIsFetchingDirect] = useState<boolean>(false);
 
-  const category = categories.find(c => c.slug === slug);
+  // Safely decode the slug to handle Arabic characters and percent-encoding
+  const rawSlug = slug || '';
+  let decodedSlug = rawSlug;
+  try {
+    decodedSlug = decodeURIComponent(rawSlug).trim();
+  } catch {
+    decodedSlug = rawSlug.trim();
+  }
+  const normalizedTarget = decodedSlug.toLowerCase();
+
+  // Find category in store context with multi-match resilience (decoded slug, raw slug, ID, or Arabic name)
+  const categoryInStore = useMemo(() => {
+    return categories.find(c => {
+      if (!c) return false;
+      const cSlug = (c.slug || '').trim().toLowerCase();
+      let cDecoded = cSlug;
+      try {
+        cDecoded = decodeURIComponent(cSlug).trim().toLowerCase();
+      } catch {}
+
+      return (
+        cSlug === rawSlug.toLowerCase() ||
+        cSlug === normalizedTarget ||
+        cDecoded === normalizedTarget ||
+        c.id === rawSlug ||
+        c.id === decodedSlug ||
+        (c.name_ar && c.name_ar.trim().toLowerCase() === normalizedTarget)
+      );
+    });
+  }, [categories, rawSlug, decodedSlug, normalizedTarget]);
+
+  // Direct Supabase fallback fetch if not found in memory (e.g. stale cache or fresh direct link)
+  useEffect(() => {
+    if (categoryInStore) {
+      setFetchedCategory(null);
+      return;
+    }
+    if (!isLoading && !categoryInStore && rawSlug && isSupabaseConfigured()) {
+      let isMounted = true;
+      setIsFetchingDirect(true);
+      (async () => {
+        try {
+          const { data, error } = await supabase
+            .from('categories')
+            .select('*')
+            .or(`slug.eq.${rawSlug},slug.eq.${decodedSlug},id.eq.${decodedSlug},name_ar.eq.${decodedSlug}`)
+            .maybeSingle();
+
+          if (isMounted && data && !error) {
+            setFetchedCategory(data as Category);
+          }
+        } catch (err) {
+          console.warn('Direct category fetch fallback error:', err);
+        } finally {
+          if (isMounted) setIsFetchingDirect(false);
+        }
+      })();
+      return () => { isMounted = false; };
+    }
+  }, [categoryInStore, isLoading, rawSlug, decodedSlug]);
+
+  const category = categoryInStore || fetchedCategory;
   
+  // Include products belonging to this category OR any of its child categories
   const categoryProducts = useMemo(() => {
-    return products.filter(p => p.category_ids?.includes(category?.id ?? '') && p.is_active !== false);
-  }, [products, category]);
+    if (!category) return [];
+    const matchingIds = new Set<string>([category.id]);
+    categories.forEach(c => {
+      if (c.parent_id === category.id) {
+        matchingIds.add(c.id);
+      }
+    });
+    return products.filter(p => p.category_ids?.some(id => matchingIds.has(id)) && p.is_active !== false);
+  }, [products, category, categories]);
 
   // Extract unique brands from all matrix items of products in this category
   const availableBrands = useMemo(() => {
@@ -51,12 +124,27 @@ export default function CatalogSinglePage({ params }: { params: Promise<{ slug: 
     });
   }, [categoryProducts, activeBrand]);
 
+  // Show loading skeleton while hydrating or direct-fetching
+  if ((isLoading && categories.length === 0) || isFetchingDirect) {
+    return (
+      <div dir="rtl" className="min-h-screen flex flex-col bg-[#F8FAFC] font-cairo">
+        <Navbar />
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-16 flex flex-col items-center justify-center space-y-4">
+          <Loader2 className="w-10 h-10 text-[#0099DD] animate-spin" />
+          <p className="text-sm font-bold text-slate-600">جاري تحميل بيانات الكتالوج والمنتجات...</p>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
   if (!category) {
     return (
-      <div dir="rtl" className="min-h-screen flex flex-col bg-[#F8FAFC] font-cairo items-center justify-center space-y-4">
+      <div dir="rtl" className="min-h-screen flex flex-col bg-[#F8FAFC] font-cairo items-center justify-center space-y-4 p-4 text-center">
         <PackageSearch className="w-16 h-16 text-slate-300" />
         <h2 className="text-xl font-bold text-slate-700">الكتالوج غير موجود</h2>
-        <Link href="/catalogs" className="bg-[#0099DD] text-white px-6 py-2 rounded-xl font-bold">
+        <p className="text-xs text-slate-400 max-w-sm">لم نتمكن من العثور على الكتالوج المطلوب &quot;{decodedSlug}&quot;. قد يكون تم نقله أو حذفه.</p>
+        <Link href="/catalogs" className="bg-[#0099DD] hover:bg-[#0088c4] transition text-white px-6 py-2.5 rounded-xl font-bold text-sm shadow-sm">
           العودة للكتالوجات
         </Link>
       </div>

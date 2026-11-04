@@ -2604,10 +2604,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         prev.map((o) =>
           o.id !== orderId
             ? o
-            : { ...o, deposit_amount: data.deposit_amount, deposit_notes: data.deposit_notes, deposit_recorded_at: data.deposit_recorded_at }
+            : {
+                ...o,
+                deposit_amount: data.deposit_amount,
+                deposit_notes: data.deposit_notes,
+                deposit_recorded_at: data.deposit_recorded_at,
+                ...(data.notes ? { notes: data.notes } : {}),
+              }
         )
       );
-      return { success: true, message: 'تم تسجيل الدفعة المقدمة بنجاح' };
+      return { success: true, message: data.message || 'تم تسجيل الدفعة المقدمة بنجاح' };
     } catch (err: any) {
       console.error('addOrderDeposit error:', err);
       return { success: false, message: err?.message || 'حدث خطأ أثناء تسجيل الدفعة' };
