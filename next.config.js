@@ -15,6 +15,7 @@ const nextConfig = {
   },
 
   images: {
+    unoptimized: true,
     // Next.js with sharp: converts to AVIF/WebP, caches for 1 year, and restricts unnecessary breakpoint sizes
     remotePatterns: [
       {
