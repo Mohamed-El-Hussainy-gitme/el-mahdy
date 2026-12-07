@@ -18,6 +18,7 @@ import {
 import { useStore } from '@/context/StoreContext';
 import { MasterModel } from '@/types';
 import { enforceModelMOQ } from '@/services/matrixService';
+import { QuantityInput } from '@/components/QuantityInput';
 
 export default function CompatibilityModal() {
   const { compatibilityProduct, closeCompatibilityModal, addToCart, currentUser, openAccountModalWithTab } = useStore();
@@ -308,20 +309,21 @@ export default function CompatibilityModal() {
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-                        <input
-                          type="number"
-                          min="0"
-                          max={item.stock_quantity}
+                        <QuantityInput
                           value={currentQty}
-                          onChange={(e) =>
+                          min={0}
+                          minPositive={item.moq}
+                          max={item.stock_quantity}
+                          onChange={(next) =>
                             handleQtyChange(
                               item.model_id,
-                              Number(e.target.value) || 0,
+                              next,
                               item.moq,
                               item.stock_quantity
                             )
                           }
-                          className="w-12 text-center text-xs font-bold text-slate-900 focus:outline-none border-x border-slate-200 py-1"
+                          ariaLabel={`كمية ${item.model?.model_name || 'الموديل'}`}
+                          className="w-14 text-center text-xs font-bold text-slate-900 focus:outline-none focus:bg-sky-50 border-x border-slate-200 py-1 tabular-nums"
                         />
                         <button
                           onClick={() =>

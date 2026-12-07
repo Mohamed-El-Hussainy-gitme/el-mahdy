@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useStore, DEFAULT_STICKY_SALES_REP } from '@/context/StoreContext';
 import { buildWhatsAppUrl } from '@/utils/phoneUtils';
+import { QuantityInput } from '@/components/QuantityInput';
 
 export default function CartDrawer() {
   const {
@@ -261,25 +262,16 @@ export default function CartDrawer() {
                           >
                             <Minus className="w-3 h-3" />
                           </button>
-                          <input
-                            type="number"
-                            min={item.moq}
+                          <QuantityInput
                             value={item.quantity}
-                            onFocus={(e) => e.target.select()}
-                            onChange={(e) => {
-                              const val = parseInt(e.target.value);
-                              if (!isNaN(val)) {
-                                updateCartQuantity(item.product.id, val, item.model?.id);
-                              }
-                            }}
-                            onBlur={(e) => {
-                              const val = parseInt(e.target.value);
-                              if (isNaN(val) || val < item.moq) {
-                                updateCartQuantity(item.product.id, item.moq, item.model?.id);
-                              }
-                            }}
-                            className="w-12 text-center text-xs font-bold text-slate-800 focus:outline-none focus:bg-sky-50 py-0.5 border-x border-slate-200 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                            title="اضغط لكتابة الكمية مباشرة"
+                            min={item.moq}
+                            minPositive={item.moq}
+                            onChange={(val) =>
+                              updateCartQuantity(item.product.id, val, item.model?.id)
+                            }
+                            ariaLabel={`كمية ${item.product.title_ar}`}
+                            className="w-14 text-center text-xs font-bold text-slate-800 focus:outline-none focus:bg-sky-50 py-0.5 border-x border-slate-200 tabular-nums"
+                            title="اكتب الكمية مباشرة"
                           />
                           <button
                             onClick={() =>

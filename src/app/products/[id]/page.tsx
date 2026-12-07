@@ -15,6 +15,7 @@ import FloatingWidgets from '@/components/FloatingWidgets';
 import MobileBottomNav from '@/components/MobileBottomNav';
 import Footer from '@/components/Footer';
 import { useStore } from '@/context/StoreContext';
+import { QuantityInput } from '@/components/QuantityInput';
 import { ChevronRight, ShieldCheck, Truck, Phone, PackageSearch, Heart, Share2, Plus, Minus, Search, AlertTriangle } from 'lucide-react';
 import { ProductModelMatrixItem } from '@/types';
 
@@ -85,6 +86,26 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
       navigator.clipboard.writeText(window.location.href);
       alert('تم نسخ الرابط');
     }
+  };
+
+  const setMatrixQty = (item: ProductModelMatrixItem, rawQty: number) => {
+    setMatrixSelections(prev => {
+      let next = Math.max(0, Math.floor(rawQty));
+      if (next > 0 && next < item.moq) {
+        next = item.moq;
+      }
+      if (next > item.stock_quantity && item.stock_status !== 'in_stock') {
+        next = item.stock_quantity;
+      }
+
+      const updated = { ...prev };
+      if (next === 0) {
+        delete updated[item.id];
+      } else {
+        updated[item.id] = next;
+      }
+      return updated;
+    });
   };
 
   const updateMatrixQty = (item: ProductModelMatrixItem, change: number) => {
@@ -258,7 +279,13 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
                 <div className="flex items-center gap-4">
                   <div className="flex items-center bg-white border border-slate-200 rounded-lg h-12">
                     <button onClick={() => setSingleQty(Math.max(1, singleQty - 1))} className="px-4 h-full text-slate-500 hover:text-[#0099DD] transition"><Minus className="w-4 h-4" /></button>
-                    <span className="w-12 text-center font-black text-lg">{singleQty}</span>
+                    <QuantityInput
+                      value={singleQty}
+                      onChange={setSingleQty}
+                      min={1}
+                      ariaLabel={`كمية ${product.title_ar}`}
+                      className="w-16 h-full text-center font-black text-lg text-slate-900 border-x border-slate-200 focus:outline-none focus:bg-sky-50 tabular-nums"
+                    />
                     <button onClick={() => setSingleQty(singleQty + 1)} className="px-4 h-full text-slate-500 hover:text-[#0099DD] transition"><Plus className="w-4 h-4" /></button>
                   </div>
                   <button onClick={() => addToCart(product, undefined, singleQty)} className="flex-1 bg-[#0099DD] hover:bg-[#007BB3] text-white h-12 rounded-lg font-black text-sm flex items-center justify-center gap-2 transition shadow-md shadow-sky-500/20">
@@ -375,7 +402,15 @@ export default function ProductDetailPage({ params }: { params: Promise<{ id: st
                         ) : (
                           <div className="flex items-center bg-white border border-slate-200 rounded-lg h-9 shadow-sm">
                             <button onClick={() => updateMatrixQty(item, -1)} className="px-2 h-full text-slate-400 hover:text-red-500 transition"><Minus className="w-3.5 h-3.5" /></button>
-                            <span className="w-8 text-center font-black text-sm text-slate-800">{qty}</span>
+                            <QuantityInput
+                              value={qty}
+                              onChange={(next) => setMatrixQty(item, next)}
+                              min={0}
+                              minPositive={item.moq}
+                              max={item.stock_status !== 'in_stock' ? item.stock_quantity : undefined}
+                              ariaLabel={`كمية ${item.model?.model_name || 'الموديل'}`}
+                              className="w-14 h-full text-center font-black text-sm text-slate-800 border-x border-slate-200 focus:outline-none focus:bg-sky-50 tabular-nums"
+                            />
                             <button onClick={() => updateMatrixQty(item, 1)} className="px-2 h-full text-slate-400 hover:text-[#0099DD] transition"><Plus className="w-3.5 h-3.5" /></button>
                           </div>
                         )}

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { Product } from '@/types';
 import { useStore } from '@/context/StoreContext';
+import { QuantityInput } from '@/components/QuantityInput';
 
 interface ProductCardProps {
   product: Product;
@@ -199,9 +200,13 @@ function ProductCard({ product, priority = false }: ProductCardProps) {
             >
               <Minus className="w-3 h-3" />
             </button>
-            <span className="w-8 text-center font-extrabold text-sm text-slate-800 tabular-nums">
-              {qty}
-            </span>
+            <QuantityInput
+              value={qty}
+              onChange={setQty}
+              min={1}
+              ariaLabel={`كمية ${product.title_ar}`}
+              className="w-16 h-7 rounded-lg border border-slate-200 bg-white text-center font-extrabold text-sm text-slate-800 tabular-nums focus:outline-none focus:border-[#0099DD] focus:ring-2 focus:ring-[#0099DD]/20"
+            />
             <button
               type="button"
               onClick={() => changeQty(1)}
