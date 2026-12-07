@@ -76,34 +76,39 @@ create policy "Managers can view customers"
     or public.current_user_custom_role_permission('can_receive_customers')
   );
 
--- ── 3. Revoke anon execute on admin-only customer RPCs ─────────────────────────
+-- ── 3. Revoke public/anon execute on admin-only customer RPCs ──────────────────
 do $$
 begin
-  revoke all on function public.sp_admin_get_customers() from anon;
+  revoke all on function public.sp_admin_get_customers() from public, anon;
+  grant execute on function public.sp_admin_get_customers() to authenticated, service_role;
 exception when undefined_function then null;
 end $$;
 
 do $$
 begin
-  revoke all on function public.sp_admin_approve_customer(uuid) from anon;
+  revoke all on function public.sp_admin_approve_customer(uuid) from public, anon;
+  grant execute on function public.sp_admin_approve_customer(uuid) to authenticated, service_role;
 exception when undefined_function then null;
 end $$;
 
 do $$
 begin
-  revoke all on function public.sp_admin_reject_customer(uuid, text) from anon;
+  revoke all on function public.sp_admin_reject_customer(uuid, text) from public, anon;
+  grant execute on function public.sp_admin_reject_customer(uuid, text) to authenticated, service_role;
 exception when undefined_function then null;
 end $$;
 
 do $$
 begin
-  revoke all on function public.sp_admin_toggle_customer_status(uuid, boolean) from anon;
+  revoke all on function public.sp_admin_toggle_customer_status(uuid, boolean) from public, anon;
+  grant execute on function public.sp_admin_toggle_customer_status(uuid, boolean) to authenticated, service_role;
 exception when undefined_function then null;
 end $$;
 
 do $$
 begin
-  revoke all on function public.sp_admin_delete_customer(uuid) from anon;
+  revoke all on function public.sp_admin_delete_customer(uuid) from public, anon;
+  grant execute on function public.sp_admin_delete_customer(uuid) to authenticated, service_role;
 exception when undefined_function then null;
 end $$;
 
