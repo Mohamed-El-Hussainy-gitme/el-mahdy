@@ -582,113 +582,165 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       // Orders + Order Items + User Profile
-      let dbOrders: any[] | null = null;
-      try {
-        const { data, error: oErr } = await supabase
-          .from('orders')
-          .select(`
-            *,
-            order_items(id, order_id, product_id, product_title, product_sku, model_id, quantity, returned_quantity, unit_price, subtotal, created_at, products(title_ar, sku), master_models(model_name)),
-            customer:user_profiles!customer_id(full_name, phone, company_name),
-            sales_agent:user_profiles!sales_agent_id(full_name, phone)
-          `)
-          .order('created_at', { ascending: false });
+      // Prefer authenticated server route (LEFT JOIN on public.user_profiles bypassing restrictive staff/inactive RLS)
+      let assembledOrders: Order[] | null = null;
+      if (resolvedStaffProfile && activeSessionToken) {
+        try {
+          const ordRes = await fetch('/api/admin/orders', {
+            headers: { Authorization: `Bearer ${activeSessionToken}` },
+          });
+          if (ordRes.ok) {
+            const ordJson = await ordRes.json();
+            if (ordJson?.success && Array.isArray(ordJson.orders)) {
+              // Keep previously captured issue-time names for printed invoices if cached in state/localStorage
+              const cachedById = new Map<string, Order>();
+              orders.forEach((existing) => cachedById.set(existing.id, existing));
+              try {
+                const rawCached = localStorage.getItem('mh_mahdy_orders');
+                if (rawCached) {
+                  const parsed = JSON.parse(rawCached);
+                  if (Array.isArray(parsed)) {
+                    parsed.forEach((existing: Order) => {
+                      if (!cachedById.has(existing.id)) cachedById.set(existing.id, existing);
+                    });
+                  }
+                }
+              } catch {}
 
-        if (oErr) {
-          console.warn('Orders join query error, falling back to simple select:', oErr);
-          const { data: simpleData } = await supabase
-            .from('orders')
-            .select('*, order_items(id, order_id, product_id, product_title, product_sku, model_id, quantity, returned_quantity, unit_price, subtotal, created_at)')
-            .order('created_at', { ascending: false });
-          dbOrders = simpleData;
-        } else {
-          dbOrders = data;
+              assembledOrders = (ordJson.orders as Order[]).map((fresh) => {
+                const prev = cachedById.get(fresh.id);
+                return {
+                  ...fresh,
+                  customer_name: prev?.customer_name || fresh.customer_name || 'عميل',
+                  sales_agent_name: prev?.sales_agent_name ?? fresh.sales_agent_name,
+                  display_customer_name: fresh.display_customer_name || fresh.customer_name || 'عميل',
+                  display_sales_agent_name: fresh.display_sales_agent_name || 'غير معين',
+                };
+              });
+            }
+          }
+        } catch (apiOrdErr) {
+          console.warn('GET /api/admin/orders fallback notice:', apiOrdErr);
         }
-      } catch (err) {
-        console.warn('Orders fetch caught error:', err);
       }
 
-      if (dbOrders) {
-        const assembledOrders: Order[] = dbOrders.map((o: {
-          id: string;
-          order_number: string;
-          customer_id: string;
-          sales_agent_id?: string;
-          status: OrderStatus;
-          total_amount: number;
-          shipping_address: string;
-          carrier_name?: string;
-          waybill_number?: string;
-          tracking_notes?: string;
-          return_reason?: ReturnReason;
-          return_notes?: string;
-          notes?: string;
-          created_at: string;
-          confirmed_at?: string;
-          shipped_at?: string;
-          delivered_at?: string;
-          returned_at?: string;
-          customer?: { full_name: string; phone: string; company_name?: string };
-          sales_agent?: { full_name: string; phone: string };
-          order_items?: Array<{
-            id: string;
-            order_id: string;
-            product_id: string;
-            product_title?: string;
-            product_sku?: string;
-            model_id?: string;
-            quantity: number;
-            returned_quantity?: number;
-            unit_price: number;
-            subtotal: number;
-            products?: { title_ar: string; sku: string };
-            master_models?: { model_name: string };
-          }>;
-          deposit_amount?: number;
-          deposit_notes?: string;
-          deposit_recorded_at?: string;
-        }) => ({
-          id: o.id,
-          order_number: o.order_number,
-          customer_id: o.customer_id,
-          customer_name: o.customer?.full_name || 'عميل تجاري',
-          customer_phone: o.customer?.phone || '',
-          customer_company: o.customer?.company_name,
-          sales_agent_id: o.sales_agent_id || undefined,
-          sales_agent_name: o.sales_agent?.full_name || (o.sales_agent_id ? 'مندوب مبيعات' : undefined),
-          sales_agent_phone: o.sales_agent?.phone || undefined,
-          status: o.status,
-          total_amount: Number(o.total_amount),
-          shipping_address: o.shipping_address,
-          carrier_name: o.carrier_name,
-          waybill_number: o.waybill_number,
-          tracking_notes: o.tracking_notes,
-          return_reason: o.return_reason,
-          return_notes: o.return_notes,
-          notes: o.notes,
-          created_at: o.created_at,
-          confirmed_at: o.confirmed_at,
-          shipped_at: o.shipped_at,
-          delivered_at: o.delivered_at,
-          returned_at: o.returned_at,
-          deposit_amount: o.deposit_amount ? Number(o.deposit_amount) : 0,
-          deposit_notes: o.deposit_notes || undefined,
-          deposit_recorded_at: o.deposit_recorded_at || undefined,
-          items: (o.order_items || []).map((it) => ({
-            id: it.id,
-            order_id: it.order_id,
-            product_id: it.product_id,
-            product_title: it.product_title || it.products?.title_ar || 'منتج',
-            product_sku: it.product_sku || it.products?.sku || '',
-            model_id: it.model_id,
-            model_name: it.master_models?.model_name,
-            quantity: it.quantity,
-            returned_quantity: Number(it.returned_quantity) || 0,
-            unit_price: Number(it.unit_price),
-            subtotal: Number(it.subtotal),
-          })),
-        }));
+      if (!assembledOrders) {
+        let dbOrders: any[] | null = null;
+        try {
+          const { data, error: oErr } = await supabase
+            .from('orders')
+            .select(`
+              *,
+              order_items(id, order_id, product_id, product_title, product_sku, model_id, quantity, returned_quantity, unit_price, subtotal, created_at, products(title_ar, sku), master_models(model_name)),
+              customer:user_profiles!customer_id(full_name, phone, company_name),
+              sales_agent:user_profiles!sales_agent_id(full_name, phone)
+            `)
+            .order('created_at', { ascending: false });
 
+          if (oErr) {
+            console.warn('Orders join query error, falling back to simple select:', oErr);
+            const { data: simpleData } = await supabase
+              .from('orders')
+              .select('*, order_items(id, order_id, product_id, product_title, product_sku, model_id, quantity, returned_quantity, unit_price, subtotal, created_at)')
+              .order('created_at', { ascending: false });
+            dbOrders = simpleData;
+          } else {
+            dbOrders = data;
+          }
+        } catch (err) {
+          console.warn('Orders fetch caught error:', err);
+        }
+
+        if (dbOrders) {
+          assembledOrders = dbOrders.map((o: {
+            id: string;
+            order_number: string;
+            customer_id: string;
+            sales_agent_id?: string;
+            status: OrderStatus;
+            total_amount: number;
+            shipping_address: string;
+            carrier_name?: string;
+            waybill_number?: string;
+            tracking_notes?: string;
+            return_reason?: ReturnReason;
+            return_notes?: string;
+            notes?: string;
+            created_at: string;
+            confirmed_at?: string;
+            shipped_at?: string;
+            delivered_at?: string;
+            returned_at?: string;
+            customer?: { full_name: string; phone: string; company_name?: string };
+            sales_agent?: { full_name: string; phone: string };
+            order_items?: Array<{
+              id: string;
+              order_id: string;
+              product_id: string;
+              product_title?: string;
+              product_sku?: string;
+              model_id?: string;
+              quantity: number;
+              returned_quantity?: number;
+              unit_price: number;
+              subtotal: number;
+              products?: { title_ar: string; sku: string };
+              master_models?: { model_name: string };
+            }>;
+            deposit_amount?: number;
+            deposit_notes?: string;
+            deposit_recorded_at?: string;
+          }) => {
+            const liveCustName = o.customer?.full_name?.trim() || 'عميل';
+            const liveRepName = o.sales_agent?.full_name?.trim() || 'غير معين';
+            return {
+              id: o.id,
+              order_number: o.order_number,
+              customer_id: o.customer_id,
+              customer_name: liveCustName,
+              display_customer_name: liveCustName,
+              customer_phone: o.customer?.phone || '',
+              customer_company: o.customer?.company_name,
+              sales_agent_id: o.sales_agent_id || undefined,
+              sales_agent_name: o.sales_agent?.full_name || undefined,
+              display_sales_agent_name: liveRepName,
+              sales_agent_phone: o.sales_agent?.phone || undefined,
+              status: o.status,
+              total_amount: Number(o.total_amount),
+              shipping_address: o.shipping_address,
+              carrier_name: o.carrier_name,
+              waybill_number: o.waybill_number,
+              tracking_notes: o.tracking_notes,
+              return_reason: o.return_reason,
+              return_notes: o.return_notes,
+              notes: o.notes,
+              created_at: o.created_at,
+              confirmed_at: o.confirmed_at,
+              shipped_at: o.shipped_at,
+              delivered_at: o.delivered_at,
+              returned_at: o.returned_at,
+              deposit_amount: o.deposit_amount ? Number(o.deposit_amount) : 0,
+              deposit_notes: o.deposit_notes || undefined,
+              deposit_recorded_at: o.deposit_recorded_at || undefined,
+              items: (o.order_items || []).map((it) => ({
+                id: it.id,
+                order_id: it.order_id,
+                product_id: it.product_id,
+                product_title: it.product_title || it.products?.title_ar || 'منتج',
+                product_sku: it.product_sku || it.products?.sku || '',
+                model_id: it.model_id,
+                model_name: it.master_models?.model_name,
+                quantity: it.quantity,
+                returned_quantity: Number(it.returned_quantity) || 0,
+                unit_price: Number(it.unit_price),
+                subtotal: Number(it.subtotal),
+              })),
+            };
+          });
+        }
+      }
+
+      if (assembledOrders) {
         setOrders(assembledOrders);
         try { localStorage.setItem('mh_mahdy_orders', JSON.stringify(assembledOrders)); } catch {}
       }

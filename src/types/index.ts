@@ -105,10 +105,12 @@ export interface Order {
   order_number: string;
   customer_id: string;
   customer_name: string;
+  display_customer_name?: string;
   customer_phone: string;
   customer_company?: string;
   sales_agent_id?: string;
   sales_agent_name?: string;
+  display_sales_agent_name?: string;
   sales_agent_phone?: string;
   status: OrderStatus;
   total_amount: number;

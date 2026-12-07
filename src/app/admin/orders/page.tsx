@@ -10,6 +10,8 @@ export default function AdminOrdersPage() {
     staffSession,
     products,
     masterModels,
+    customers,
+    staffMembers,
     updateOrderStatus,
     updateOrderItems,
     recordOrderReturn,
@@ -26,6 +28,8 @@ export default function AdminOrdersPage() {
       staffSession={staffSession}
       products={products}
       masterModels={masterModels}
+      customers={customers}
+      staffMembers={staffMembers}
       onUpdateOrderStatus={updateOrderStatus}
       onUpdateOrderItems={updateOrderItems}
       onRecordOrderReturn={recordOrderReturn}

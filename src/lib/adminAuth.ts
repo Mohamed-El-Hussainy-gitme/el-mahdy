@@ -193,3 +193,11 @@ export function canManageOrdersProfile(profile: VerifiedStaffProfile): boolean {
 export function canEditOrReturnOrdersAdminOrManager(profile: VerifiedStaffProfile): boolean {
   return profile.role === 'admin' || profile.custom_role?.can_manage_orders === true;
 }
+
+export function canViewOrdersProfile(profile: VerifiedStaffProfile): boolean {
+  return (
+    canManageOrdersProfile(profile) ||
+    profile.role === 'warehouse_preparer' ||
+    profile.role === 'warehouse'
+  );
+}

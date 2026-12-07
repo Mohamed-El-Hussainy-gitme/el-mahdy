@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import {
   TrendingUp,
@@ -20,6 +20,7 @@ import {
   BarChart3,
   Loader2,
   DollarSign,
+  RefreshCw,
 } from 'lucide-react';
 import { useStore } from '@/context/StoreContext';
 import { supabase } from '@/lib/supabase';
@@ -49,6 +50,135 @@ function getCairoDateIso(daysOffset = 0): string {
   }).format(target);
 }
 
+/** Converts YYYY-MM-DD to DD-MM-YYYY for display prose. */
+function formatIsoToDmyDash(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return iso;
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+/** Converts YYYY-MM-DD to DD/MM/YYYY for masked text inputs. */
+function formatIsoToDmySlash(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return '';
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+/** Parses a DD/MM/YYYY masked input string into YYYY-MM-DD if it is a valid calendar date. */
+function parseDmySlashToIso(dmy: string): string | null {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(dmy.trim());
+  if (!m) return null;
+  const day = Number(m[1]);
+  const month = Number(m[2]);
+  const year = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 2000 || year > 2100) {
+    return null;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${m[3]}-${m[2]}-${m[1]}`;
+}
+
+/** Masked DD/MM/YYYY date input enforcing day-first formatting regardless of browser OS locale. */
+function CairoDateInput({
+  label,
+  isoValue,
+  onChangeIso,
+}: {
+  label: string;
+  isoValue: string;
+  onChangeIso: (nextIso: string) => void;
+}) {
+  const [text, setText] = useState<string>(() => formatIsoToDmySlash(isoValue));
+  const [invalid, setInvalid] = useState<boolean>(false);
+
+  useEffect(() => {
+    setText(formatIsoToDmySlash(isoValue));
+    setInvalid(false);
+  }, [isoValue]);
+
+  const handleChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 8);
+    let masked = digits;
+    if (digits.length > 4) {
+      masked = `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+    } else if (digits.length > 2) {
+      masked = `${digits.slice(0, 2)}/${digits.slice(2)}`;
+    }
+    setText(masked);
+
+    if (digits.length === 8) {
+      const parsed = parseDmySlashToIso(masked);
+      if (parsed) {
+        setInvalid(false);
+        if (parsed !== isoValue) onChangeIso(parsed);
+      } else {
+        setInvalid(true);
+      }
+    } else {
+      setInvalid(false);
+    }
+  };
+
+  return (
+    <div>
+      <label className="block font-bold text-slate-600 mb-1">{label}</label>
+      <div className="relative">
+        <Calendar className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          type="text"
+          lang="ar-EG"
+          dir="ltr"
+          inputMode="numeric"
+          maxLength={10}
+          placeholder="DD/MM/YYYY"
+          value={text}
+          onChange={(e) => handleChange(e.target.value)}
+          onBlur={() => {
+            if (!parseDmySlashToIso(text)) {
+              setText(formatIsoToDmySlash(isoValue));
+              setInvalid(false);
+            }
+          }}
+          className={`w-full pr-8 pl-3 py-2 border rounded-xl font-mono text-xs text-left focus:ring-2 ${
+            invalid
+              ? 'border-rose-400 focus:ring-rose-400 bg-rose-50/40'
+              : 'border-slate-300 focus:ring-[#0099DD]'
+          }`}
+        />
+      </div>
+    </div>
+  );
+}
+
+type ProfitReportPayload = {
+  scope: 'full' | 'sales_agent';
+  summary: {
+    revenue: number;
+    cost?: number;
+    profit?: number;
+    estimated_revenue?: number;
+    invoices: number;
+    return_invoices?: number;
+    active_orders?: number;
+  };
+  periods: ProfitPeriodRow[];
+  invoices: ProfitInvoiceRow[];
+  byAgent: ProfitAgentRow[];
+  topModels: TopModelStat[];
+};
+
+type ReportState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string }
+  | { status: 'ready'; data: ProfitReportPayload };
+
 export function ExecutiveDashboard() {
   const { orders, products, customers, shortages, staffSession } = useStore();
   const isFullProfitViewer =
@@ -61,42 +191,41 @@ export function ExecutiveDashboard() {
 
   const isSalesAgent = staffSession?.role === 'sales_agent';
 
-  // Profit Report Filters (Africa/Cairo dates)
-  const cairoToday = useMemo(() => getCairoDateIso(0), []);
+  // Profit Report Filters (Africa/Cairo ISO dates)
   const [fromDate, setFromDate] = useState<string>(() => `${getCairoDateIso(0).slice(0, 7)}-01`);
   const [toDate, setToDate] = useState<string>(() => getCairoDateIso(0));
   const [bucket, setBucket] = useState<ProfitBucket>('day');
   const [basis, setBasis] = useState<ProfitBasis>('event');
 
-  // Authoritative financial data from profit_events (never derived from orders.total_amount)
-  const [profitLoading, setProfitLoading] = useState<boolean>(false);
-  const [profitError, setProfitError] = useState<string>('');
-  const [profitScope, setProfitScope] = useState<'full' | 'sales_agent' | null>(null);
-  const [profitSummary, setProfitSummary] = useState<{
-    revenue: number;
-    cost?: number;
-    profit?: number;
-    estimated_revenue?: number;
-    invoices: number;
-    return_invoices?: number;
-    active_orders?: number;
-  }>({ revenue: 0, cost: 0, profit: 0, estimated_revenue: 0, invoices: 0, return_invoices: 0, active_orders: 0 });
-  const [profitPeriods, setProfitPeriods] = useState<ProfitPeriodRow[]>([]);
-  const [profitInvoices, setProfitInvoices] = useState<ProfitInvoiceRow[]>([]);
-  const [profitByAgent, setProfitByAgent] = useState<ProfitAgentRow[]>([]);
-  const [topModels, setTopModels] = useState<TopModelStat[]>([]);
+  // Strict 3-state machine: loading | ready | error (initial: loading, no zero placeholders)
+  const [reportState, setReportState] = useState<ReportState>({ status: 'loading' });
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef<number>(0);
 
   const fetchProfitReport = useCallback(async () => {
     if (!canViewFinancialReport || !fromDate || !toDate) return;
-    setProfitLoading(true);
-    setProfitError('');
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const reqId = ++requestSeqRef.current;
+
+    // Transition immediately to loading before request starts so stale figures never appear under a new period
+    setReportState({ status: 'loading' });
+
     try {
       const {
         data: { session },
       } = await supabase.auth.getSession();
+
+      if (controller.signal.aborted || reqId !== requestSeqRef.current) return;
+
       const token = session?.access_token;
       if (!token) {
-        setProfitLoading(false);
+        setReportState({
+          status: 'error',
+          message: 'انتهت جلسة الدخول. يرجى إعادة تسجيل الدخول.',
+        });
         return;
       }
 
@@ -108,27 +237,47 @@ export function ExecutiveDashboard() {
       });
       const res = await fetch(`/api/admin/profit?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
       });
+
       const data = await res.json();
-      if (!res.ok || !data.success) {
-        setProfitError(data.error || 'تعذر تحميل بيانات الأرباح');
-      } else {
-        setProfitScope(data.scope);
-        setProfitSummary(data.summary || { revenue: 0, invoices: 0, return_invoices: 0 });
-        setProfitPeriods(data.periods || []);
-        setProfitInvoices(data.invoices || []);
-        setProfitByAgent(data.byAgent || []);
-        setTopModels(data.topModels || []);
+      if (controller.signal.aborted || reqId !== requestSeqRef.current) return;
+
+      if (!res.ok || !data?.success) {
+        setReportState({
+          status: 'error',
+          message: data?.error || 'تعذر تحميل بيانات الفترة.',
+        });
+        return;
       }
+
+      setReportState({
+        status: 'ready',
+        data: {
+          scope: data.scope,
+          summary: data.summary || { revenue: 0, invoices: 0, return_invoices: 0 },
+          periods: data.periods || [],
+          invoices: data.invoices || [],
+          byAgent: data.byAgent || [],
+          topModels: data.topModels || [],
+        },
+      });
     } catch (err: any) {
-      setProfitError(err?.message || 'حدث خطأ أثناء جلب تقرير الأرباح');
-    } finally {
-      setProfitLoading(false);
+      if (err?.name === 'AbortError' || controller.signal.aborted || reqId !== requestSeqRef.current) {
+        return;
+      }
+      setReportState({
+        status: 'error',
+        message: 'تعذر الاتصال بخادم الأرباح. حاول مرة أخرى.',
+      });
     }
   }, [canViewFinancialReport, fromDate, toDate, bucket, basis]);
 
   useEffect(() => {
     fetchProfitReport();
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [fetchProfitReport]);
 
   const applyPreset = (preset: 'today' | '7d' | 'month' | 'year' | 'all') => {
@@ -276,44 +425,59 @@ export function ExecutiveDashboard() {
           <span className="text-xs text-slate-300 block font-semibold mb-1">
             {isSalesAgentViewer
               ? 'صافي مبيعاتك (من سجل الأحداث المالي)'
-              : 'صافي الإيراد والربح للفترة المختارة (توقيت القاهرة)'}
+              : 'صافي الإيراد للفترة المختارة (توقيت القاهرة)'}
           </span>
-          {profitLoading ? (
-            <div className="flex items-center gap-2 text-sky-300 py-2 text-xs font-bold">
+          {!canViewFinancialReport ? (
+            <span className="text-sm font-bold text-slate-200 block mt-1">
+              {stats.prepCount + stats.shippingCount} طلب نشط في التجهيز والشحن
+            </span>
+          ) : reportState.status === 'loading' ? (
+            <div className="flex items-center gap-2 text-sky-300 py-3 text-xs font-bold">
               <Loader2 className="w-4 h-4 animate-spin" />
-              <span>جاري الحساب من دفتر الأرباح...</span>
+              <span>جاري تحميل بيانات الفترة...</span>
             </div>
-          ) : canViewFinancialReport ? (
+          ) : reportState.status === 'error' ? (
+            <div className="mt-2 bg-rose-500/20 border border-rose-400/40 rounded-xl p-3 space-y-2">
+              <p className="text-xs font-bold text-rose-200">{reportState.message}</p>
+              <button
+                type="button"
+                onClick={fetchProfitReport}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-bold transition cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>إعادة المحاولة</span>
+              </button>
+            </div>
+          ) : (
             <>
               <span className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono tracking-tight block">
-                {formatMoney(profitSummary.revenue)} ج.م
+                {formatMoney(reportState.data.summary.revenue)} ج.م
               </span>
-              {profitScope === 'full' && (
+              {reportState.data.scope === 'full' && (
                 <div className="mt-2 pt-2 border-t border-white/15 space-y-1 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-300">التكلفة المتجمّدة:</span>
                     <span className="font-bold text-slate-200 font-mono">
-                      {formatMoney(profitSummary.cost)} ج.م
+                      {formatMoney(reportState.data.summary.cost)} ج.م
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-emerald-300 font-bold">صافي الربح المحقق:</span>
                     <span className="font-black text-emerald-300 font-mono text-sm">
-                      {formatMoney(profitSummary.profit)} ج.م
+                      {formatMoney(reportState.data.summary.profit)} ج.م
                     </span>
                   </div>
                 </div>
               )}
               <span className="text-[11px] text-emerald-300 font-bold block mt-1.5">
-                ✔ {profitSummary.invoices} فاتورة بيع
-                {(profitSummary.return_invoices || 0) > 0 ? ` • ${profitSummary.return_invoices} مرتجع` : ''}{' '}
-                ({fromDate} ← {toDate})
+                ✔ {reportState.data.summary.invoices} فاتورة بيع
+                {(reportState.data.summary.return_invoices || 0) > 0
+                  ? ` • ${reportState.data.summary.return_invoices} مرتجع`
+                  : ''}{' '}
+                — من <span dir="ltr" className="font-mono">{formatIsoToDmyDash(fromDate)}</span> إلى{' '}
+                <span dir="ltr" className="font-mono">{formatIsoToDmyDash(toDate)}</span>
               </span>
             </>
-          ) : (
-            <span className="text-sm font-bold text-slate-200 block mt-1">
-              {stats.prepCount + stats.shippingCount} طلب نشط في التجهيز والشحن
-            </span>
           )}
 
           {(stats.inProgressRevenue > 0 || stats.pendingRevenue > 0) && (
@@ -379,35 +543,19 @@ export function ExecutiveDashboard() {
             </div>
           </div>
 
-          {/* Filter Controls */}
+          {/* Filter Controls (Explicit DD/MM/YYYY inputs) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div>
-              <label className="block font-bold text-slate-600 mb-1">من تاريخ (القاهرة)</label>
-              <div className="relative">
-                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="date"
-                  value={fromDate}
-                  max={cairoToday}
-                  onChange={(e) => setFromDate(e.target.value)}
-                  className="w-full pr-8 pl-3 py-2 border border-slate-300 rounded-xl font-mono text-xs focus:ring-2 focus:ring-[#0099DD]"
-                />
-              </div>
-            </div>
+            <CairoDateInput
+              label="من تاريخ (القاهرة)"
+              isoValue={fromDate}
+              onChangeIso={setFromDate}
+            />
 
-            <div>
-              <label className="block font-bold text-slate-600 mb-1">إلى تاريخ (القاهرة)</label>
-              <div className="relative">
-                <Calendar className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="date"
-                  value={toDate}
-                  max={cairoToday}
-                  onChange={(e) => setToDate(e.target.value)}
-                  className="w-full pr-8 pl-3 py-2 border border-slate-300 rounded-xl font-mono text-xs focus:ring-2 focus:ring-[#0099DD]"
-                />
-              </div>
-            </div>
+            <CairoDateInput
+              label="إلى تاريخ (القاهرة)"
+              isoValue={toDate}
+              onChangeIso={setToDate}
+            />
 
             <div>
               <label className="block font-bold text-slate-600 mb-1">تجميع الفترات</label>
@@ -438,210 +586,228 @@ export function ExecutiveDashboard() {
             )}
           </div>
 
-          {profitError && (
-            <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl p-3 text-xs font-bold">
-              {profitError}
+          {reportState.status === 'loading' && (
+            <div className="py-10 flex items-center justify-center gap-2 text-xs font-bold text-[#0099DD]">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>جاري تحميل بيانات الأرباح والفواتير...</span>
             </div>
           )}
 
-          {profitScope === 'full' && (profitSummary.estimated_revenue || 0) > 0 && (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>
-                تنبيه شفافية: يوجد إيراد بقيمة{' '}
-                <strong className="font-mono">
-                  {formatMoney(profitSummary.estimated_revenue)} ج.م
-                </strong>{' '}
-                مبني على تكلفة تقديرية (<span className="font-mono">estimated</span>) من فواتير سابقة أو بنود محذوفة.
-              </span>
+          {reportState.status === 'error' && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs font-bold">
+              <span>{reportState.message}</span>
+              <button
+                type="button"
+                onClick={fetchProfitReport}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إعادة المحاولة</span>
+              </button>
             </div>
           )}
 
-          {/* Summary KPI Cards for Profit */}
-          {profitScope === 'full' && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
-                <span className="text-[11px] font-bold text-sky-800 block">صافي الإيراد (من البنود)</span>
-                <span className="text-lg font-black text-[#0099DD] font-mono mt-1 block">
-                  {formatMoney(profitSummary.revenue)} ج.م
-                </span>
-              </div>
-              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="text-[11px] font-bold text-slate-600 block">التكلفة المتجمّدة</span>
-                <span className="text-lg font-black text-slate-800 font-mono mt-1 block">
-                  {formatMoney(profitSummary.cost)} ج.م
-                </span>
-              </div>
-              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200">
-                <span className="text-[11px] font-bold text-emerald-800 block">صافي الربح</span>
-                <span className="text-lg font-black text-emerald-700 font-mono mt-1 block">
-                  {formatMoney(profitSummary.profit)} ج.م
-                </span>
-              </div>
-              <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200">
-                <span className="text-[11px] font-bold text-indigo-800 block">هامش الربح</span>
-                <span className="text-lg font-black text-indigo-700 font-mono mt-1 block">
-                  {profitSummary.revenue > 0
-                    ? `${(((profitSummary.profit || 0) / profitSummary.revenue) * 100).toFixed(1)}%`
-                    : '0%'}
-                </span>
-              </div>
-            </div>
-          )}
+          {reportState.status === 'ready' && (
+            <>
+              {reportState.data.scope === 'full' && (reportState.data.summary.estimated_revenue || 0) > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    تنبيه شفافية: يوجد إيراد بقيمة{' '}
+                    <strong className="font-mono">
+                      {formatMoney(reportState.data.summary.estimated_revenue)} ج.م
+                    </strong>{' '}
+                    مبني على تكلفة تقديرية (<span className="font-mono">estimated</span>) من فواتير سابقة أو بنود محذوفة.
+                  </span>
+                </div>
+              )}
 
-          {/* Period Breakdown Table */}
-          <div className="border border-slate-200 rounded-xl overflow-hidden">
-            <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between text-xs font-bold text-slate-700">
-              <span>التفصيل حسب الفترة ({profitPeriods.length})</span>
-              {profitLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0099DD]" />}
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-right text-xs">
-                <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
-                  <tr>
-                    <th className="p-3">بداية الفترة</th>
-                    <th className="p-3">فواتير البيع</th>
-                    <th className="p-3">مرتجعات</th>
-                    <th className="p-3">صافي الإيراد</th>
-                    {profitScope === 'full' && (
-                      <>
-                        <th className="p-3">التكلفة</th>
-                        <th className="p-3">صافي الربح</th>
-                        <th className="p-3">إيراد تقديري</th>
-                      </>
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {profitPeriods.length === 0 ? (
-                    <tr>
-                      <td colSpan={profitScope === 'full' ? 7 : 4} className="p-6 text-center text-slate-400">
-                        لا توجد أحداث بيع أو مرتجع مسجلة في هذه الفترة.
-                      </td>
-                    </tr>
-                  ) : (
-                    profitPeriods.map((row) => (
-                      <tr key={row.period_start} className="hover:bg-slate-50">
-                        <td className="p-3 font-mono font-bold text-slate-800">{row.period_start}</td>
-                        <td className="p-3 font-mono font-bold text-slate-700">{row.invoices}</td>
-                        <td className="p-3 font-mono font-bold text-rose-600">
-                          {(row.return_invoices || 0) > 0 ? row.return_invoices : '-'}
-                        </td>
-                        <td className="p-3 font-mono font-bold text-[#0099DD]">
-                          {formatMoney(row.revenue)} ج.م
-                        </td>
-                        {profitScope === 'full' && (
+              {/* Summary KPI Cards for Profit */}
+              {reportState.data.scope === 'full' && (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
+                    <span className="text-[11px] font-bold text-sky-800 block">صافي الإيراد (من البنود)</span>
+                    <span className="text-lg font-black text-[#0099DD] font-mono mt-1 block">
+                      {formatMoney(reportState.data.summary.revenue)} ج.م
+                    </span>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="text-[11px] font-bold text-slate-600 block">التكلفة المتجمّدة</span>
+                    <span className="text-lg font-black text-slate-800 font-mono mt-1 block">
+                      {formatMoney(reportState.data.summary.cost)} ج.م
+                    </span>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                    <span className="text-[11px] font-bold text-emerald-800 block">صافي الربح</span>
+                    <span className="text-lg font-black text-emerald-700 font-mono mt-1 block">
+                      {formatMoney(reportState.data.summary.profit)} ج.م
+                    </span>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200">
+                    <span className="text-[11px] font-bold text-indigo-800 block">هامش الربح</span>
+                    <span className="text-lg font-black text-indigo-700 font-mono mt-1 block">
+                      {reportState.data.summary.revenue > 0
+                        ? `${(((reportState.data.summary.profit || 0) / reportState.data.summary.revenue) * 100).toFixed(1)}%`
+                        : '0%'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Period Breakdown Table */}
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between text-xs font-bold text-slate-700">
+                  <span>التفصيل حسب الفترة ({reportState.data.periods.length})</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-right text-xs">
+                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                      <tr>
+                        <th className="p-3">بداية الفترة</th>
+                        <th className="p-3">فواتير البيع</th>
+                        <th className="p-3">مرتجعات</th>
+                        <th className="p-3">صافي الإيراد</th>
+                        {reportState.data.scope === 'full' && (
                           <>
-                            <td className="p-3 font-mono text-slate-600">
-                              {formatMoney(row.cost)} ج.م
-                            </td>
-                            <td
-                              className={`p-3 font-mono font-black ${
-                                (row.profit || 0) >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                              }`}
-                            >
-                              {formatMoney(row.profit)} ج.م
-                            </td>
-                            <td className="p-3 font-mono text-amber-700">
-                              {(row.estimated_revenue || 0) > 0
-                                ? `${formatMoney(row.estimated_revenue)} ج.م`
-                                : '-'}
-                            </td>
+                            <th className="p-3">التكلفة</th>
+                            <th className="p-3">صافي الربح</th>
+                            <th className="p-3">إيراد تقديري</th>
                           </>
                         )}
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Invoice & Agent Breakdown (Full Profit Scope Only) */}
-          {profitScope === 'full' && profitInvoices.length > 0 && (
-            <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-              {/* Per Invoice Breakdown */}
-              <div className="xl:col-span-2 border border-slate-200 rounded-xl overflow-hidden">
-                <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 text-xs font-bold text-slate-700 flex items-center gap-2">
-                  <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>تفصيل أرباح الفواتير ({profitInvoices.length})</span>
-                </div>
-                <div className="overflow-x-auto max-h-80 overflow-y-auto">
-                  <table className="w-full text-right text-xs">
-                    <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200 sticky top-0">
-                      <tr>
-                        <th className="p-2.5">رقم الفاتورة</th>
-                        <th className="p-2.5">العميل / المندوب</th>
-                        <th className="p-2.5">الإيراد</th>
-                        <th className="p-2.5">التكلفة</th>
-                        <th className="p-2.5">الربح</th>
-                        <th className="p-2.5">العربون</th>
-                      </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {profitInvoices.map((inv) => (
-                        <tr key={inv.order_id} className="hover:bg-slate-50">
-                          <td className="p-2.5">
-                            <div className="font-mono font-bold text-slate-900">{inv.order_number}</div>
-                            {inv.return_events > 0 && (
-                              <span className="inline-block text-[10px] font-bold bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded mt-0.5">
-                                مرتجع ({inv.return_events})
-                              </span>
-                            )}
-                          </td>
-                          <td className="p-2.5">
-                            <div className="font-bold text-slate-800">{inv.customer_name}</div>
-                            <div className="text-[10px] text-slate-500">{inv.sales_agent_name}</div>
-                          </td>
-                          <td className="p-2.5 font-mono font-bold text-[#0099DD]">
-                            {inv.revenue.toFixed(2)}
-                          </td>
-                          <td className="p-2.5 font-mono text-slate-600">{inv.cost.toFixed(2)}</td>
-                          <td
-                            className={`p-2.5 font-mono font-black ${
-                              inv.profit >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                            }`}
-                          >
-                            {inv.profit.toFixed(2)}
-                          </td>
-                          <td className="p-2.5 font-mono text-slate-500">
-                            {inv.deposit_amount > 0 ? `${inv.deposit_amount.toFixed(0)} ج.م` : '-'}
+                      {reportState.data.periods.length === 0 ? (
+                        <tr>
+                          <td colSpan={reportState.data.scope === 'full' ? 7 : 4} className="p-6 text-center text-slate-400">
+                            لا توجد أحداث بيع أو مرتجع مسجلة في هذه الفترة.
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        reportState.data.periods.map((row) => (
+                          <tr key={row.period_start} className="hover:bg-slate-50">
+                            <td className="p-3 font-mono font-bold text-slate-800">{formatIsoToDmyDash(row.period_start)}</td>
+                            <td className="p-3 font-mono font-bold text-slate-700">{row.invoices}</td>
+                            <td className="p-3 font-mono font-bold text-rose-600">
+                              {(row.return_invoices || 0) > 0 ? row.return_invoices : '-'}
+                            </td>
+                            <td className="p-3 font-mono font-bold text-[#0099DD]">
+                              {formatMoney(row.revenue)} ج.م
+                            </td>
+                            {reportState.data.scope === 'full' && (
+                              <>
+                                <td className="p-3 font-mono text-slate-600">
+                                  {formatMoney(row.cost)} ج.م
+                                </td>
+                                <td
+                                  className={`p-3 font-mono font-black ${
+                                    (row.profit || 0) >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                                  }`}
+                                >
+                                  {formatMoney(row.profit)} ج.م
+                                </td>
+                                <td className="p-3 font-mono text-amber-700">
+                                  {(row.estimated_revenue || 0) > 0
+                                    ? `${formatMoney(row.estimated_revenue)} ج.م`
+                                    : '-'}
+                                </td>
+                              </>
+                            )}
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
               </div>
 
-              {/* Per Sales Agent Profit */}
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
-                <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 text-xs font-bold text-slate-700 flex items-center gap-2">
-                  <TrendingUp className="w-3.5 h-3.5 text-[#0099DD]" />
-                  <span>ربحية المناديب</span>
-                </div>
-                <div className="divide-y divide-slate-100">
-                  {profitByAgent.map((ag, idx) => (
-                    <div key={ag.sales_agent_id || idx} className="p-3 flex items-center justify-between text-xs">
-                      <div>
-                        <div className="font-bold text-slate-900">{ag.sales_agent_name}</div>
-                        <div className="text-[10px] text-slate-500">{ag.invoices} فواتير • إيراد: {ag.revenue.toFixed(0)} ج.م</div>
-                      </div>
-                      <div className="text-left">
-                        <span
-                          className={`font-mono font-black block ${
-                            ag.profit >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                          }`}
-                        >
-                          {ag.profit.toFixed(2)} ج.م
-                        </span>
-                        <span className="text-[10px] text-slate-400">صافي الربح</span>
-                      </div>
+              {/* Invoice & Agent Breakdown (Full Profit Scope Only) */}
+              {reportState.data.scope === 'full' && reportState.data.invoices.length > 0 && (
+                <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+                  {/* Per Invoice Breakdown */}
+                  <div className="xl:col-span-2 border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 text-xs font-bold text-slate-700 flex items-center gap-2">
+                      <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>تفصيل أرباح الفواتير ({reportState.data.invoices.length})</span>
                     </div>
-                  ))}
+                    <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                      <table className="w-full text-right text-xs">
+                        <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200 sticky top-0">
+                          <tr>
+                            <th className="p-2.5">رقم الفاتورة</th>
+                            <th className="p-2.5">العميل / المندوب</th>
+                            <th className="p-2.5">الإيراد</th>
+                            <th className="p-2.5">التكلفة</th>
+                            <th className="p-2.5">الربح</th>
+                            <th className="p-2.5">العربون</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {reportState.data.invoices.map((inv) => (
+                            <tr key={inv.order_id} className="hover:bg-slate-50">
+                              <td className="p-2.5">
+                                <div className="font-mono font-bold text-slate-900">{inv.order_number}</div>
+                                {inv.return_events > 0 && (
+                                  <span className="inline-block text-[10px] font-bold bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded mt-0.5">
+                                    مرتجع ({inv.return_events})
+                                  </span>
+                                )}
+                              </td>
+                              <td className="p-2.5">
+                                <div className="font-bold text-slate-800">{inv.customer_name}</div>
+                                <div className="text-[10px] text-slate-500">{inv.sales_agent_name}</div>
+                              </td>
+                              <td className="p-2.5 font-mono font-bold text-[#0099DD]">
+                                {formatMoney(inv.revenue)}
+                              </td>
+                              <td className="p-2.5 font-mono text-slate-600">{formatMoney(inv.cost)}</td>
+                              <td
+                                className={`p-2.5 font-mono font-black ${
+                                  inv.profit >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                                }`}
+                              >
+                                {formatMoney(inv.profit)}
+                              </td>
+                              <td className="p-2.5 font-mono text-slate-500">
+                                {inv.deposit_amount > 0 ? `${inv.deposit_amount.toFixed(0)} ج.م` : '-'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Per Sales Agent Profit */}
+                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 text-xs font-bold text-slate-700 flex items-center gap-2">
+                      <TrendingUp className="w-3.5 h-3.5 text-[#0099DD]" />
+                      <span>ربحية المناديب</span>
+                    </div>
+                    <div className="divide-y divide-slate-100">
+                      {reportState.data.byAgent.map((ag, idx) => (
+                        <div key={ag.sales_agent_id || idx} className="p-3 flex items-center justify-between text-xs">
+                          <div>
+                            <div className="font-bold text-slate-900">{ag.sales_agent_name}</div>
+                            <div className="text-[10px] text-slate-500">{ag.invoices} فواتير • إيراد: {formatMoney(ag.revenue)} ج.م</div>
+                          </div>
+                          <div className="text-left">
+                            <span
+                              className={`font-mono font-black block ${
+                                ag.profit >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                              }`}
+                            >
+                              {formatMoney(ag.profit)} ج.م
+                            </span>
+                            <span className="text-[10px] text-slate-400">صافي الربح</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -789,13 +955,17 @@ export function ExecutiveDashboard() {
             </Link>
           </div>
 
-          {topModels.length === 0 ? (
+          {reportState.status === 'loading' ? (
+            <div className="py-8 text-center text-xs text-slate-400">جاري التحميل...</div>
+          ) : reportState.status === 'error' ? (
+            <div className="py-8 text-center text-xs text-rose-600 font-bold">تعذر تحميل بيانات الموديلات.</div>
+          ) : reportState.data.topModels.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-400">
               لم تسجل طلبات مكتملة بعد لحساب الموديلات الأكثر طلباً.
             </div>
           ) : (
             <div className="divide-y divide-slate-100">
-              {topModels.map((m, idx) => (
+              {reportState.data.topModels.map((m, idx) => (
                 <div key={m.modelName} className="py-3 flex items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2.5">
                     <span className="w-5 h-5 rounded-full bg-slate-100 text-slate-600 font-bold text-[10px] flex items-center justify-center">
@@ -809,7 +979,7 @@ export function ExecutiveDashboard() {
                   <div className="text-left">
                     <span className="font-bold text-slate-900 block">{m.quantity} قطعة</span>
                     <span className="text-[10px] text-[#0099DD] font-mono font-bold">
-                      {m.revenue.toFixed(2)} ج.م
+                      {formatMoney(m.revenue)} ج.م
                     </span>
                   </div>
                 </div>

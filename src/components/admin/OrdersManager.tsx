@@ -33,6 +33,8 @@ interface OrdersManagerProps {
   staffSession: UserProfile;
   products?: Product[];
   masterModels?: MasterModel[];
+  customers?: UserProfile[];
+  staffMembers?: UserProfile[];
   onUpdateOrderStatus: (
     orderId: string,
     newStatus: OrderStatus,
@@ -68,6 +70,8 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
   staffSession,
   products = [],
   masterModels = [],
+  customers = [],
+  staffMembers = [],
   onUpdateOrderStatus,
   onUpdateOrderItems,
   onRecordOrderReturn,
@@ -112,6 +116,37 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
   const canRecordPartialReturn =
     staffSession.role === 'admin' || staffSession.custom_role?.can_manage_orders === true;
 
+  const customerNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    customers.forEach((c) => {
+      if (c.id && c.full_name?.trim()) map.set(c.id, c.full_name.trim());
+    });
+    return map;
+  }, [customers]);
+
+  const staffNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    staffMembers.forEach((s) => {
+      if (s.id && s.full_name?.trim()) map.set(s.id, s.full_name.trim());
+    });
+    return map;
+  }, [staffMembers]);
+
+  // Resolve current profile names for the orders list, coalescing to 'عميل' and 'غير معين'
+  const resolveOrderListNames = (order: Order) => {
+    const customerName =
+      customerNameById.get(order.customer_id) ||
+      order.display_customer_name?.trim() ||
+      order.customer_name?.trim() ||
+      'عميل';
+    const repName =
+      (order.sales_agent_id ? staffNameById.get(order.sales_agent_id) : undefined) ||
+      order.display_sales_agent_name?.trim() ||
+      order.sales_agent_name?.trim() ||
+      'غير معين';
+    return { customerName, repName };
+  };
+
   // Filter orders according to RBAC role
   const roleAccessibleOrders = useMemo(() => {
     return filterOrdersForRole(orders, staffSession);
@@ -124,8 +159,9 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
+        const { customerName } = resolveOrderListNames(order);
         const matchNum = order.order_number.toLowerCase().includes(q);
-        const matchCust = order.customer_name.toLowerCase().includes(q);
+        const matchCust = customerName.toLowerCase().includes(q);
         const matchPhone = order.customer_phone.toLowerCase().includes(q);
         if (!matchNum && !matchCust && !matchPhone) {
           return false;
@@ -133,7 +169,7 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
       }
       return true;
     });
-  }, [roleAccessibleOrders, statusFilter, searchQuery]);
+  }, [roleAccessibleOrders, statusFilter, searchQuery, customerNameById, staffNameById]);
 
   const handleTransition = async (order: Order, targetStatus: OrderStatus) => {
     const transitionCheck = canTransitionOrder(order.status, targetStatus, staffSession.role, staffSession);
@@ -290,6 +326,7 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
           filteredOrders.map((order) => {
             const badge = getOrderStatusBadge(order.status);
             const isExpanded = expandedOrderId === order.id;
+            const { customerName: liveCustomerName, repName: liveRepName } = resolveOrderListNames(order);
 
             return (
               <div
@@ -321,7 +358,7 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                      <span className="font-bold text-slate-900">{order.customer_name}</span>
+                      <span className="font-bold text-slate-900">{liveCustomerName}</span>
                       <span className="flex items-center gap-1 text-slate-500 font-mono">
                         <Phone className="w-3 h-3" />
                         {order.customer_phone}
@@ -380,8 +417,8 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
                       <div>
                         <span className="font-bold text-slate-500 block mb-0.5">المندوب المعين (Sticky Rep):</span>
                         <div className="flex items-center gap-1.5">
-                          <span className={`font-semibold ${order.sales_agent_name ? 'text-slate-800' : 'text-amber-600 font-bold'}`}>
-                            {order.sales_agent_name || 'غير مخصص بعد'}
+                          <span className={`font-semibold ${order.sales_agent_id ? 'text-slate-800' : 'text-amber-600 font-bold'}`}>
+                            {liveRepName}
                           </span>
                           {!order.sales_agent_id && (staffSession.role === 'sales_agent' || staffSession.role === 'admin' || staffSession.custom_role?.can_receive_customers || staffSession.custom_role?.can_manage_orders) && (
                             <button

@@ -2,11 +2,117 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   verifyStaffCaller,
   canManageOrdersProfile,
+  canViewOrdersProfile,
+  canEditOrReturnOrdersAdminOrManager,
   isAdminProfile,
 } from '@/lib/adminAuth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+// ── GET: Fetch Orders with live LEFT JOIN on public.user_profiles (never leaks cost_unit) ──
+export async function GET(req: NextRequest) {
+  try {
+    const auth = await verifyStaffCaller(
+      req,
+      canViewOrdersProfile,
+      'ليس لديك صلاحية عرض قائمة الطلبات'
+    );
+    if (!auth.ok) return auth.response;
+    const { profile, supabaseAdmin } = auth;
+
+    let query = supabaseAdmin
+      .from('orders')
+      .select(`
+        id, order_number, customer_id, sales_agent_id, status, total_amount,
+        shipping_address, carrier_name, waybill_number, tracking_notes,
+        return_reason, return_notes, notes,
+        created_at, confirmed_at, shipped_at, delivered_at, returned_at, updated_at,
+        deposit_amount, deposit_notes, deposit_recorded_at,
+        order_items(id, order_id, product_id, product_title, product_sku, model_id, quantity, returned_quantity, unit_price, subtotal, created_at, products(title_ar, sku), master_models(model_name)),
+        customer:user_profiles!customer_id(full_name, phone, company_name),
+        sales_agent:user_profiles!sales_agent_id(full_name, phone)
+      `)
+      .order('created_at', { ascending: false });
+
+    const isFullOrderViewer = canEditOrReturnOrdersAdminOrManager(profile);
+    if (!isFullOrderViewer) {
+      if (profile.role === 'warehouse_preparer' || profile.role === 'warehouse') {
+        query = query.in('status', ['preparation', 'shipping']);
+      } else {
+        query = query.or(`sales_agent_id.eq.${profile.id},sales_agent_id.is.null`);
+      }
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    }
+
+    const orders = (data || []).map((o: any) => {
+      const cust = Array.isArray(o.customer) ? o.customer[0] : o.customer;
+      const rep = Array.isArray(o.sales_agent) ? o.sales_agent[0] : o.sales_agent;
+      const resolvedCustomerName = cust?.full_name?.trim() || 'عميل';
+      const resolvedRepName = rep?.full_name?.trim() || 'غير معين';
+
+      return {
+        id: o.id,
+        order_number: o.order_number,
+        customer_id: o.customer_id,
+        customer_name: resolvedCustomerName,
+        display_customer_name: resolvedCustomerName,
+        customer_phone: cust?.phone || '',
+        customer_company: cust?.company_name || undefined,
+        sales_agent_id: o.sales_agent_id || undefined,
+        sales_agent_name: o.sales_agent_id ? resolvedRepName : undefined,
+        display_sales_agent_name: resolvedRepName,
+        sales_agent_phone: rep?.phone || undefined,
+        status: o.status,
+        total_amount: Number(o.total_amount) || 0,
+        shipping_address: o.shipping_address,
+        carrier_name: o.carrier_name,
+        waybill_number: o.waybill_number,
+        tracking_notes: o.tracking_notes,
+        return_reason: o.return_reason,
+        return_notes: o.return_notes,
+        notes: o.notes,
+        created_at: o.created_at,
+        confirmed_at: o.confirmed_at,
+        shipped_at: o.shipped_at,
+        delivered_at: o.delivered_at,
+        returned_at: o.returned_at,
+        deposit_amount: o.deposit_amount ? Number(o.deposit_amount) : 0,
+        deposit_notes: o.deposit_notes || undefined,
+        deposit_recorded_at: o.deposit_recorded_at || undefined,
+        items: (o.order_items || []).map((it: any) => {
+          const prod = Array.isArray(it.products) ? it.products[0] : it.products;
+          const mdl = Array.isArray(it.master_models) ? it.master_models[0] : it.master_models;
+          return {
+            id: it.id,
+            order_id: it.order_id,
+            product_id: it.product_id,
+            product_title: it.product_title || prod?.title_ar || 'منتج',
+            product_sku: it.product_sku || prod?.sku || '',
+            model_id: it.model_id,
+            model_name: mdl?.model_name,
+            quantity: it.quantity,
+            returned_quantity: Number(it.returned_quantity) || 0,
+            unit_price: Number(it.unit_price),
+            subtotal: Number(it.subtotal),
+          };
+        }),
+      };
+    });
+
+    return NextResponse.json({ success: true, orders });
+  } catch (err: any) {
+    console.error('Order GET error:', err);
+    return NextResponse.json(
+      { success: false, error: err?.message || 'حدث خطأ أثناء تحميل الطلبات' },
+      { status: 500 }
+    );
+  }
+}
 
 export async function PUT(req: NextRequest) {
   try {
