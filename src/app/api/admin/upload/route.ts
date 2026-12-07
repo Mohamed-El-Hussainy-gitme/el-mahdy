@@ -1,40 +1,30 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
 import sharp from 'sharp';
-
-// Initialize Supabase with service role key for guaranteed storage access without RLS restrictions
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://dsoweayuqbdceymsuiii.supabase.co';
-const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-
-const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-  auth: { autoRefreshToken: false, persistSession: false },
-});
+import {
+  verifyStaffCaller,
+  canManageProductsProfile,
+  canManageCategoriesProfile,
+} from '@/lib/adminAuth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await verifyStaffCaller(
+      req,
+      (p) => canManageProductsProfile(p) || canManageCategoriesProfile(p),
+      'غير مصرح لك برفع الصور'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin } = auth;
+
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
     const folder = (formData.get('folder') as string) || 'products';
 
     if (!file) {
       return NextResponse.json({ success: false, error: 'لم يتم إرسال أي ملف' }, { status: 400 });
-    }
-
-    // Verify staff header or authorization if provided
-    const staffId = req.headers.get('x-staff-id');
-    if (staffId) {
-      const { data: staff, error: staffErr } = await supabaseAdmin
-        .from('user_profiles')
-        .select('id, role, is_active')
-        .eq('id', staffId)
-        .maybeSingle();
-
-      if (staffErr || !staff || staff.is_active === false || staff.role === 'customer') {
-        return NextResponse.json({ success: false, error: 'غير مصرح لك برفع الصور' }, { status: 403 });
-      }
     }
 
     // Convert file to buffer for Sharp processing

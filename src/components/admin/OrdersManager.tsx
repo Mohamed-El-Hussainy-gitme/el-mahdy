@@ -47,6 +47,11 @@ interface OrdersManagerProps {
     items: OrderItem[],
     editReason?: string
   ) => Promise<{ success: boolean; message?: string }>;
+  onRecordOrderReturn?: (
+    orderId: string,
+    lines: Array<{ order_item_id: string; qty: number }>,
+    reason?: string
+  ) => Promise<{ success: boolean; message?: string; returned_all?: boolean }>;
   onAddOrderDeposit?: (
     orderId: string,
     amount: number,
@@ -65,6 +70,7 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
   masterModels = [],
   onUpdateOrderStatus,
   onUpdateOrderItems,
+  onRecordOrderReturn,
   onAddOrderDeposit,
   onDeleteOrder,
   onAssignSalesRep,
@@ -96,6 +102,16 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
   const [deleteConfirmOrder, setDeleteConfirmOrder] = useState<Order | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
 
+  // Partial / Full Return Modal State (for delivered orders)
+  const [partialReturnOrder, setPartialReturnOrder] = useState<Order | null>(null);
+  const [partialReturnQtys, setPartialReturnQtys] = useState<Record<string, number>>({});
+  const [partialReturnReason, setPartialReturnReason] = useState('');
+  const [partialReturnLoading, setPartialReturnLoading] = useState(false);
+  const [partialReturnError, setPartialReturnError] = useState('');
+
+  const canRecordPartialReturn =
+    staffSession.role === 'admin' || staffSession.custom_role?.can_manage_orders === true;
+
   // Filter orders according to RBAC role
   const roleAccessibleOrders = useMemo(() => {
     return filterOrdersForRole(orders, staffSession);
@@ -119,7 +135,7 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
     });
   }, [roleAccessibleOrders, statusFilter, searchQuery]);
 
-  const handleTransition = (order: Order, targetStatus: OrderStatus) => {
+  const handleTransition = async (order: Order, targetStatus: OrderStatus) => {
     const transitionCheck = canTransitionOrder(order.status, targetStatus, staffSession.role, staffSession);
     if (!transitionCheck.allowed) {
       alert(transitionCheck.reason || 'لا يمكنك تغيير حالة هذا الطلب.');
@@ -141,26 +157,33 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
     }
 
     const tracking = trackingNotesInput[order.id];
-    onUpdateOrderStatus(order.id, targetStatus, tracking);
+    const res = await onUpdateOrderStatus(order.id, targetStatus, tracking);
+    if (res && typeof res === 'object' && res.success === false) {
+      alert(res.message || 'تعذر تغيير حالة الطلب');
+    }
   };
 
-  const confirmShipping = () => {
+  const confirmShipping = async () => {
     if (!shippingModalOrder) return;
     const tracking = trackingNotesInput[shippingModalOrder.id];
-    onUpdateOrderStatus(
+    const res = await onUpdateOrderStatus(
       shippingModalOrder.id,
       'shipping',
       tracking,
       carrierNameInput.trim() || undefined,
       waybillInput.trim() || undefined
     );
+    if (res && typeof res === 'object' && res.success === false) {
+      alert(res.message || 'تعذر تحويل الطلب للشحن');
+      return;
+    }
     setShippingModalOrder(null);
   };
 
-  const confirmReturn = () => {
+  const confirmReturn = async () => {
     if (!returnModalOrder) return;
     const tracking = trackingNotesInput[returnModalOrder.id];
-    onUpdateOrderStatus(
+    const res = await onUpdateOrderStatus(
       returnModalOrder.id,
       'returned',
       tracking,
@@ -169,6 +192,10 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
       returnReasonInput,
       returnNotesInput.trim() || undefined
     );
+    if (res && typeof res === 'object' && res.success === false) {
+      alert(res.message || 'تعذر تسجيل المرتجع');
+      return;
+    }
     setReturnModalOrder(null);
   };
 
@@ -280,6 +307,12 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
                       >
                         {badge.labelAr}
                       </span>
+                      {order.status === 'delivered' &&
+                        order.items.some((it) => (it.returned_quantity || 0) > 0) && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border bg-rose-50 text-rose-700 border-rose-200">
+                            بها مرتجع جزئي
+                          </span>
+                        )}
                       {!order.sales_agent_id && (
                         <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border bg-amber-50 text-amber-700 border-amber-200">
                           بانتظار تخصيص مندوب
@@ -504,7 +537,14 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
                                   <span className="text-slate-400">-</span>
                                 )}
                               </td>
-                              <td className="p-3 font-bold text-slate-900">{item.quantity} قطعة</td>
+                              <td className="p-3 font-bold text-slate-900">
+                                <span>{item.quantity} قطعة</span>
+                                {(item.returned_quantity || 0) > 0 && (
+                                  <span className="mr-2 inline-block text-[10px] font-bold bg-rose-100 text-rose-700 px-1.5 py-0.5 rounded">
+                                    مرتجع: {item.returned_quantity}
+                                  </span>
+                                )}
+                              </td>
                               <td className="p-3 text-slate-600">{item.unit_price.toFixed(2)} ج.م</td>
                               <td className="p-3 font-bold text-[#0099DD]">{item.subtotal.toFixed(2)} ج.م</td>
                             </tr>
@@ -564,6 +604,28 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
                           >
                             <Banknote className="w-3.5 h-3.5" />
                             <span>{(order.deposit_amount && order.deposit_amount > 0) ? `عربون: ${Number(order.deposit_amount).toFixed(0)} ج.م` : 'دفعة مقدمة'}</span>
+                          </button>
+                        )}
+
+                        {/* Partial / Full Return on Delivered Orders (Admin / can_manage_orders) */}
+                        {onRecordOrderReturn && canRecordPartialReturn && order.status === 'delivered' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const initial: Record<string, number> = {};
+                              order.items.forEach((it) => {
+                                initial[it.id] = 0;
+                              });
+                              setPartialReturnQtys(initial);
+                              setPartialReturnReason('');
+                              setPartialReturnError('');
+                              setPartialReturnOrder(order);
+                            }}
+                            className="flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white px-3 py-2 rounded-xl text-xs font-bold shadow-sm transition cursor-pointer"
+                            title="تسجيل مرتجع جزئي أو كلي على الفاتورة المسلّمة"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>مرتجع جزئي / كلي</span>
                           </button>
                         )}
 
@@ -930,6 +992,170 @@ export const OrdersManager: React.FC<OrdersManagerProps> = ({
               >
                 {deleteLoading ? 'جاري الحذف...' : 'تأكيد الحذف النهائي'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Partial / Full Return Modal (Delivered Orders -> Negative Profit Events) */}
+      {partialReturnOrder && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-2xl rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b pb-3">
+              <div>
+                <h3 className="font-extrabold text-slate-900 text-sm flex items-center gap-2 text-rose-700">
+                  <RotateCcw className="w-4 h-4" />
+                  <span>تسجيل مرتجع جزئي أو كلي — {partialReturnOrder.order_number}</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  يُسجّل المرتجع كحدث سالب بتاريخ اليوم وبتكلفة البيع الأصلية دون تعديل سجل البيع السابق.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPartialReturnOrder(null)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-3 text-xs">
+              <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <span className="font-bold text-slate-700">العميل: {partialReturnOrder.customer_name}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const allMax: Record<string, number> = {};
+                    partialReturnOrder.items.forEach((it) => {
+                      allMax[it.id] = Math.max(0, it.quantity - (it.returned_quantity || 0));
+                    });
+                    setPartialReturnQtys(allMax);
+                    setPartialReturnError('');
+                  }}
+                  className="px-3 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold text-[11px] transition"
+                >
+                  تحديد كامل المتاح للإرجاع
+                </button>
+              </div>
+
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
+                    <tr>
+                      <th className="p-2.5">المنتج</th>
+                      <th className="p-2.5 text-center">المباع</th>
+                      <th className="p-2.5 text-center">مرجع سابقاً</th>
+                      <th className="p-2.5 text-center">المتاح</th>
+                      <th className="p-2.5 text-center">كمية المرتجع</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {partialReturnOrder.items.map((it) => {
+                      const alreadyReturned = it.returned_quantity || 0;
+                      const maxReturnable = Math.max(0, it.quantity - alreadyReturned);
+                      const currentVal = partialReturnQtys[it.id] || 0;
+
+                      return (
+                        <tr key={it.id} className={maxReturnable === 0 ? 'bg-slate-50 opacity-60' : ''}>
+                          <td className="p-2.5">
+                            <div className="font-bold text-slate-900">{it.product_title}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              {it.unit_price.toFixed(2)} ج.م / قطعة
+                            </div>
+                          </td>
+                          <td className="p-2.5 text-center font-bold">{it.quantity}</td>
+                          <td className="p-2.5 text-center text-rose-600 font-bold">{alreadyReturned}</td>
+                          <td className="p-2.5 text-center text-emerald-700 font-bold">{maxReturnable}</td>
+                          <td className="p-2.5 text-center">
+                            <input
+                              type="number"
+                              min={0}
+                              max={maxReturnable}
+                              disabled={maxReturnable === 0}
+                              value={currentVal}
+                              onChange={(e) => {
+                                const parsed = Math.floor(Number(e.target.value) || 0);
+                                const clamped = Math.max(0, Math.min(maxReturnable, parsed));
+                                setPartialReturnQtys((prev) => ({ ...prev, [it.id]: clamped }));
+                                setPartialReturnError('');
+                              }}
+                              className="w-20 px-2 py-1 border border-slate-300 rounded-lg text-center font-bold focus:ring-2 focus:ring-rose-500"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">سبب المرتجع (اختياري)</label>
+                <input
+                  type="text"
+                  value={partialReturnReason}
+                  onChange={(e) => setPartialReturnReason(e.target.value)}
+                  placeholder="مثال: استرجاع قطعة تالفة / فرق كمية..."
+                  className="w-full p-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+
+              {partialReturnError && (
+                <p className="text-rose-700 font-bold bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                  {partialReturnError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t text-xs">
+              <div className="text-slate-600 font-bold">
+                قيمة المرتجع المالي:{' '}
+                <span className="text-rose-700 font-mono font-black">
+                  {partialReturnOrder.items
+                    .reduce((acc, it) => acc + (partialReturnQtys[it.id] || 0) * it.unit_price, 0)
+                    .toFixed(2)}{' '}
+                  ج.م
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPartialReturnOrder(null)}
+                  className="px-4 py-2 rounded-xl font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={partialReturnLoading}
+                  onClick={async () => {
+                    const selectedLines = Object.entries(partialReturnQtys)
+                      .map(([order_item_id, qty]) => ({ order_item_id, qty }))
+                      .filter((x) => x.qty > 0);
+                    if (selectedLines.length === 0) {
+                      setPartialReturnError('يرجى تحديد كمية أكبر من صفر لبند واحد على الأقل');
+                      return;
+                    }
+                    setPartialReturnLoading(true);
+                    const res = await onRecordOrderReturn!(
+                      partialReturnOrder.id,
+                      selectedLines,
+                      partialReturnReason.trim() || undefined
+                    );
+                    setPartialReturnLoading(false);
+                    if (res.success) {
+                      setPartialReturnOrder(null);
+                      if (res.message) alert(res.message);
+                    } else {
+                      setPartialReturnError(res.message || 'تعذر تسجيل المرتجع');
+                    }
+                  }}
+                  className="px-5 py-2 rounded-xl font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-md disabled:opacity-60"
+                >
+                  {partialReturnLoading ? 'جاري التسجيل...' : 'تأكيد تسجيل المرتجع'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

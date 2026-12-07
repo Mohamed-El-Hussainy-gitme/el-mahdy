@@ -1,119 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
-
-function getSupabaseAdmin() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    return null;
-  }
-
-  return createClient(supabaseUrl, serviceRoleKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
-}
-
-// Helper: Verify caller has category management permissions (Admin or Custom Role with can_manage_categories)
-async function verifyCategoryManager(request: NextRequest, supabaseAdmin: any) {
-  const authHeader = request.headers.get('authorization');
-  const token = authHeader?.replace(/^Bearer\s+/i, '');
-  const staffId = request.headers.get('x-staff-id');
-
-  // Case 1: Bearer token is provided
-  if (token) {
-    const { data: { user: callerUser }, error: callerAuthError } = await supabaseAdmin.auth.getUser(token);
-    if (!callerAuthError && callerUser) {
-      let { data: callerProfile } = await supabaseAdmin
-        .from('user_profiles')
-        .select('*, custom_role:custom_roles(*)')
-        .eq('auth_user_id', callerUser.id)
-        .maybeSingle();
-
-      if (!callerProfile && callerUser.email) {
-        const { data: byEmail } = await supabaseAdmin
-          .from('user_profiles')
-          .select('*, custom_role:custom_roles(*)')
-          .eq('email', callerUser.email)
-          .maybeSingle();
-        if (byEmail) {
-          callerProfile = byEmail;
-          await supabaseAdmin
-            .from('user_profiles')
-            .update({ auth_user_id: callerUser.id })
-            .eq('id', byEmail.id);
-        }
-      }
-
-      if (callerProfile) {
-        let customRole = callerProfile.custom_role;
-        if (!customRole && callerProfile.custom_role_id) {
-          const { data: crData } = await supabaseAdmin
-            .from('custom_roles')
-            .select('*')
-            .eq('id', callerProfile.custom_role_id)
-            .maybeSingle();
-          if (crData) customRole = crData;
-        }
-
-        const isAdmin = callerProfile.role === 'admin';
-        const hasCustomPerm = customRole?.can_manage_categories === true;
-        if (isAdmin || hasCustomPerm) {
-          return { callerProfile, callerUser };
-        }
-      }
-    }
-  }
-
-  // Case 2: x-staff-id header fallback (for staff session persistence)
-  if (staffId) {
-    const { data: staffProfile } = await supabaseAdmin
-      .from('user_profiles')
-      .select('*, custom_role:custom_roles(*)')
-      .eq('id', staffId)
-      .eq('is_active', true)
-      .maybeSingle();
-
-    if (staffProfile) {
-      let customRole = staffProfile.custom_role;
-      if (!customRole && staffProfile.custom_role_id) {
-        const { data: crData } = await supabaseAdmin
-          .from('custom_roles')
-          .select('*')
-          .eq('id', staffProfile.custom_role_id)
-          .maybeSingle();
-        if (crData) customRole = crData;
-      }
-
-      const isAdmin = staffProfile.role === 'admin';
-      const hasCustomPerm = customRole?.can_manage_categories === true;
-      if (isAdmin || hasCustomPerm) {
-        return { callerProfile: staffProfile, callerUser: null };
-      }
-    }
-  }
-
-  return {
-    error: 'صلاحية مرفوضة: حسابك لا يملك صلاحية إدارة أو تعديل التصنيفات والكتالوجات',
-    status: 403,
-  };
-}
+import { verifyStaffCaller, canManageCategoriesProfile } from '@/lib/adminAuth';
 
 // ── POST: Create New Category / Catalog ─────────────────────────────────────
 export async function POST(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: false, error: 'إعدادات قاعدة البيانات غير مكتملة في الخادم' }, { status: 500 });
-    }
-
-    const authCheck = await verifyCategoryManager(request, supabaseAdmin);
-    if ('error' in authCheck) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: authCheck.status });
-    }
+    const auth = await verifyStaffCaller(
+      request,
+      canManageCategoriesProfile,
+      'صلاحية مرفوضة: حسابك لا يملك صلاحية إدارة أو تعديل التصنيفات والكتالوجات'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin } = auth;
 
     const body = await request.json();
     const { id, name_ar, slug, parent_id, icon, image_url, sort_order, is_active } = body;
@@ -164,15 +61,13 @@ export async function POST(request: NextRequest) {
 // ── PATCH: Update Category / Catalog ────────────────────────────────────────
 export async function PATCH(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: false, error: 'إعدادات قاعدة البيانات غير مكتملة في الخادم' }, { status: 500 });
-    }
-
-    const authCheck = await verifyCategoryManager(request, supabaseAdmin);
-    if ('error' in authCheck) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: authCheck.status });
-    }
+    const auth = await verifyStaffCaller(
+      request,
+      canManageCategoriesProfile,
+      'صلاحية مرفوضة: حسابك لا يملك صلاحية إدارة أو تعديل التصنيفات والكتالوجات'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin } = auth;
 
     const body = await request.json();
     const { id, ...updates } = body;
@@ -225,15 +120,13 @@ export async function PATCH(request: NextRequest) {
 // ── DELETE: Delete Category / Catalog ───────────────────────────────────────
 export async function DELETE(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: false, error: 'إعدادات قاعدة البيانات غير مكتملة في الخادم' }, { status: 500 });
-    }
-
-    const authCheck = await verifyCategoryManager(request, supabaseAdmin);
-    if ('error' in authCheck) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: authCheck.status });
-    }
+    const auth = await verifyStaffCaller(
+      request,
+      canManageCategoriesProfile,
+      'صلاحية مرفوضة: حسابك لا يملك صلاحية إدارة أو تعديل التصنيفات والكتالوجات'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin } = auth;
 
     const { searchParams } = new URL(request.url);
     const categoryId = searchParams.get('id');

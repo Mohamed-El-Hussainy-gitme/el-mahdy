@@ -220,9 +220,8 @@ export function StaffManager({ currentRole }: StaffManagerProps) {
 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
       };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-      if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
 
       const response = await fetch('/api/admin/staff', {
         method: 'POST',
@@ -311,9 +310,8 @@ export function StaffManager({ currentRole }: StaffManagerProps) {
 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
       };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-      if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
 
       const response = await fetch('/api/admin/staff', {
         method: 'PATCH',
@@ -471,9 +469,9 @@ export function StaffManager({ currentRole }: StaffManagerProps) {
         return;
       }
 
-      const headers: Record<string, string> = {};
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-      if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+      };
 
       const response = await fetch(`/api/admin/staff?id=${deletingStaff.id}`, {
         method: 'DELETE',
@@ -506,7 +504,6 @@ export function StaffManager({ currentRole }: StaffManagerProps) {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`;
-      if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
 
       const res = await fetch('/api/admin/staff', {
         method: 'PATCH',

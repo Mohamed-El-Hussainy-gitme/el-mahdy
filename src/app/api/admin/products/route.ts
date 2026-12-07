@@ -1,119 +1,48 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { verifyStaffCaller, canManageProductsProfile } from '@/lib/adminAuth';
 
-function getSupabaseAdmin() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+// ── GET: Fetch internal cost_price map for authorized product managers/admins ──
+export async function GET(request: NextRequest) {
+  try {
+    const auth = await verifyStaffCaller(
+      request,
+      canManageProductsProfile,
+      'صلاحية مرفوضة: عرض التكلفة مقصور على مدير النظام أو صلاحية إدارة المنتجات'
+    );
+    if (!auth.ok) return auth.response;
 
-  if (!supabaseUrl || !serviceRoleKey) {
-    return null;
-  }
+    const { data, error } = await auth.supabaseAdmin
+      .from('products')
+      .select('id, cost_price');
 
-  return createClient(supabaseUrl, serviceRoleKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
-}
-
-// Helper: Verify caller has product management permissions (Admin or Custom Role with can_manage_products)
-async function verifyProductManager(request: NextRequest, supabaseAdmin: any) {
-  const authHeader = request.headers.get('authorization');
-  const token = authHeader?.replace(/^Bearer\s+/i, '');
-  const staffId = request.headers.get('x-staff-id');
-
-  // Case 1: Bearer token is provided
-  if (token) {
-    const { data: { user: callerUser }, error: callerAuthError } = await supabaseAdmin.auth.getUser(token);
-    if (!callerAuthError && callerUser) {
-      let { data: callerProfile } = await supabaseAdmin
-        .from('user_profiles')
-        .select('*, custom_role:custom_roles(*)')
-        .eq('auth_user_id', callerUser.id)
-        .maybeSingle();
-
-      if (!callerProfile && callerUser.email) {
-        const { data: byEmail } = await supabaseAdmin
-          .from('user_profiles')
-          .select('*, custom_role:custom_roles(*)')
-          .eq('email', callerUser.email)
-          .maybeSingle();
-        if (byEmail) {
-          callerProfile = byEmail;
-          await supabaseAdmin
-            .from('user_profiles')
-            .update({ auth_user_id: callerUser.id })
-            .eq('id', byEmail.id);
-        }
-      }
-
-      if (callerProfile) {
-        let customRole = callerProfile.custom_role;
-        if (!customRole && callerProfile.custom_role_id) {
-          const { data: crData } = await supabaseAdmin
-            .from('custom_roles')
-            .select('*')
-            .eq('id', callerProfile.custom_role_id)
-            .maybeSingle();
-          if (crData) customRole = crData;
-        }
-
-        const isAdmin = callerProfile.role === 'admin';
-        const hasCustomPerm = customRole?.can_manage_products === true;
-        if (isAdmin || hasCustomPerm) {
-          return { callerProfile, callerUser };
-        }
-      }
+    if (error) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 500 });
     }
-  }
 
-  // Case 2: x-staff-id header fallback (for staff session persistence)
-  if (staffId) {
-    const { data: staffProfile } = await supabaseAdmin
-      .from('user_profiles')
-      .select('*, custom_role:custom_roles(*)')
-      .eq('id', staffId)
-      .eq('is_active', true)
-      .maybeSingle();
-
-    if (staffProfile) {
-      let customRole = staffProfile.custom_role;
-      if (!customRole && staffProfile.custom_role_id) {
-        const { data: crData } = await supabaseAdmin
-          .from('custom_roles')
-          .select('*')
-          .eq('id', staffProfile.custom_role_id)
-          .maybeSingle();
-        if (crData) customRole = crData;
-      }
-
-      const isAdmin = staffProfile.role === 'admin';
-      const hasCustomPerm = customRole?.can_manage_products === true;
-      if (isAdmin || hasCustomPerm) {
-        return { callerProfile: staffProfile, callerUser: null };
-      }
+    const costs: Record<string, number> = {};
+    for (const row of data || []) {
+      costs[row.id] = Number(row.cost_price) || 0;
     }
-  }
 
-  return {
-    error: 'صلاحية مرفوضة: حسابك لا يملك صلاحية إدارة أو تعديل المنتجات',
-    status: 403,
-  };
+    return NextResponse.json({ success: true, costs });
+  } catch (err: unknown) {
+    return NextResponse.json(
+      { success: false, error: err instanceof Error ? err.message : 'حدث خطأ أثناء جلب التكاليف' },
+      { status: 500 }
+    );
+  }
 }
 
 // ── POST: Create New Product ────────────────────────────────────────────────
 export async function POST(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: false, error: 'إعدادات قاعدة البيانات غير مكتملة في الخادم' }, { status: 500 });
-    }
-
-    const authCheck = await verifyProductManager(request, supabaseAdmin);
-    if ('error' in authCheck) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: authCheck.status });
-    }
+    const auth = await verifyStaffCaller(
+      request,
+      canManageProductsProfile,
+      'صلاحية مرفوضة: حسابك لا يملك صلاحية إدارة أو تعديل المنتجات'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin } = auth;
 
     const body = await request.json();
     const {
@@ -190,15 +119,13 @@ export async function POST(request: NextRequest) {
 // ── PATCH: Update Existing Product ──────────────────────────────────────────
 export async function PATCH(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: false, error: 'إعدادات قاعدة البيانات غير مكتملة في الخادم' }, { status: 500 });
-    }
-
-    const authCheck = await verifyProductManager(request, supabaseAdmin);
-    if ('error' in authCheck) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: authCheck.status });
-    }
+    const auth = await verifyStaffCaller(
+      request,
+      canManageProductsProfile,
+      'صلاحية مرفوضة: حسابك لا يملك صلاحية إدارة أو تعديل المنتجات'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin } = auth;
 
     const body = await request.json();
     const { id, ...updates } = body;
@@ -262,15 +189,13 @@ export async function PATCH(request: NextRequest) {
 // ── DELETE: Delete Product ──────────────────────────────────────────────────
 export async function DELETE(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: false, error: 'إعدادات قاعدة البيانات غير مكتملة في الخادم' }, { status: 500 });
-    }
-
-    const authCheck = await verifyProductManager(request, supabaseAdmin);
-    if ('error' in authCheck) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: authCheck.status });
-    }
+    const auth = await verifyStaffCaller(
+      request,
+      canManageProductsProfile,
+      'صلاحية مرفوضة: حسابك لا يملك صلاحية إدارة أو تعديل المنتجات'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin } = auth;
 
     const { searchParams } = new URL(request.url);
     const productId = searchParams.get('id');

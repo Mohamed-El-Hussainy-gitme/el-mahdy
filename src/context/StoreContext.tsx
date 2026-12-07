@@ -235,12 +235,17 @@ interface StoreContextType {
     waybillNumber?: string,
     returnReason?: ReturnReason,
     returnNotes?: string
-  ) => Promise<void>;
+  ) => Promise<{ success: boolean; message?: string }>;
   updateOrderItems: (
     orderId: string,
     items: OrderItem[],
     editReason?: string
   ) => Promise<{ success: boolean; message?: string }>;
+  recordOrderReturn: (
+    orderId: string,
+    lines: Array<{ order_item_id: string; qty: number }>,
+    reason?: string
+  ) => Promise<{ success: boolean; message?: string; returned_all?: boolean }>;
   addOrderDeposit: (
     orderId: string,
     amount: number,
@@ -389,10 +394,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Validate staff session via Supabase Auth (authoritative source)
+    let resolvedStaffProfile: UserProfile | null = staffSession;
+    let activeSessionToken: string | null = null;
     if (isSupabaseConfigured()) {
       try {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user) {
+          activeSessionToken = session.access_token || null;
           let { data: profile } = await supabase
             .from('user_profiles')
             .select('*, custom_role:custom_roles(*)')
@@ -416,10 +424,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
 
           if (profile && profile.role !== 'customer' && profile.is_active !== false) {
+            resolvedStaffProfile = profile as UserProfile;
             setStaffSession(profile);
             localStorage.setItem('mh_mahdy_staff', JSON.stringify(profile));
           } else if (profile && (profile.role === 'customer' || profile.is_active === false)) {
             // Profile is explicitly forbidden
+            resolvedStaffProfile = null;
             setStaffSession(null);
             localStorage.removeItem('mh_mahdy_staff');
           }
@@ -500,7 +510,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           { data: dbProdCats },
           { data: dbMatrix },
         ] = await Promise.all([
-          supabase.from('products').select('*').order('created_at', { ascending: false }),
+          // Explicit public product columns (never select cost_price on public storefront queries)
+          supabase
+            .from('products')
+            .select('id, sku, title_ar, description_ar, image_url, gallery_urls, price, is_exchange_only, is_featured, is_active, has_compatibility_matrix, created_at, updated_at')
+            .order('created_at', { ascending: false }),
           supabase.from('product_categories').select('*'),
           supabase.from('product_model_matrix').select('*, master_models(*)'),
         ]);
@@ -538,7 +552,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             return {
               ...p,
               price: Number(p.price),
-              cost_price: p.cost_price ? Number(p.cost_price) : 0,
+              cost_price: undefined, // Never exposed via public query or persisted to public storage
               gallery_urls: p.gallery_urls || [],
               category_ids: catIds,
               matrix_items: matrixItems,
@@ -550,6 +564,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           setProducts(assembledProducts);
           clientCache.set(CACHE_KEYS.PRODUCTS, assembledProducts);
           try { localStorage.setItem('mh_mahdy_products', JSON.stringify(assembledProducts)); } catch {}
+        }
+      }
+
+      // Hydrate internal cost_price exclusively for authenticated admins / product managers (in-memory only)
+      const canSeeCosts =
+        resolvedStaffProfile &&
+        (resolvedStaffProfile.role === 'admin' ||
+          resolvedStaffProfile.custom_role?.can_manage_products === true);
+      if (canSeeCosts && activeSessionToken) {
+        try {
+          const costRes = await fetch('/api/admin/products', {
+            headers: { Authorization: `Bearer ${activeSessionToken}` },
+          });
+          if (costRes.ok) {
+            const costData = await costRes.json();
+            if (costData?.success && costData.costs) {
+              const costMap: Record<string, number> = costData.costs;
+              setProducts((prev) =>
+                prev.map((prod) => ({
+                  ...prod,
+                  cost_price: costMap[prod.id] !== undefined ? Number(costMap[prod.id]) : (prod.cost_price ?? 0),
+                }))
+              );
+            }
+          }
+        } catch (costErr) {
+          console.warn('Admin product cost fetch notice:', costErr);
         }
       }
 
@@ -606,13 +647,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             id: string;
             order_id: string;
             product_id: string;
+            product_title?: string;
+            product_sku?: string;
             model_id?: string;
             quantity: number;
+            returned_quantity?: number;
             unit_price: number;
             subtotal: number;
             products?: { title_ar: string; sku: string };
             master_models?: { model_name: string };
           }>;
+          deposit_amount?: number;
+          deposit_notes?: string;
+          deposit_recorded_at?: string;
         }) => ({
           id: o.id,
           order_number: o.order_number,
@@ -637,15 +684,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           shipped_at: o.shipped_at,
           delivered_at: o.delivered_at,
           returned_at: o.returned_at,
+          deposit_amount: o.deposit_amount ? Number(o.deposit_amount) : 0,
+          deposit_notes: o.deposit_notes || undefined,
+          deposit_recorded_at: o.deposit_recorded_at || undefined,
           items: (o.order_items || []).map((it) => ({
             id: it.id,
             order_id: it.order_id,
             product_id: it.product_id,
-            product_title: it.products?.title_ar || 'منتج',
-            product_sku: it.products?.sku || '',
+            product_title: it.product_title || it.products?.title_ar || 'منتج',
+            product_sku: it.product_sku || it.products?.sku || '',
             model_id: it.model_id,
             model_name: it.master_models?.model_name,
             quantity: it.quantity,
+            returned_quantity: Number(it.returned_quantity) || 0,
             unit_price: Number(it.unit_price),
             subtotal: Number(it.subtotal),
           })),
@@ -671,50 +722,47 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         try { localStorage.setItem('mh_mahdy_shortages', JSON.stringify(dbShortages)); } catch {}
       }
 
-      // Customers List
+      // Customers List (only loaded when authenticated staff is active)
       let custList: UserProfile[] = [];
-      const { data: dbCustomers } = await supabase
-        .from('user_profiles')
-        .select('*')
-        .eq('role', 'customer')
-        .order('created_at', { ascending: false });
-      if (dbCustomers && dbCustomers.length > 0) {
-        custList = dbCustomers as UserProfile[];
-      } else {
-        // Fallback to security definer RPC sp_admin_get_customers
-        try {
-          const { data: rpcCustomers } = await supabase.rpc('sp_admin_get_customers');
-          if (rpcCustomers && rpcCustomers.length > 0) {
-            custList = rpcCustomers as UserProfile[];
+      if (resolvedStaffProfile || activeSessionToken) {
+        const { data: dbCustomers } = await supabase
+          .from('user_profiles')
+          .select('*')
+          .eq('role', 'customer')
+          .order('created_at', { ascending: false });
+        if (dbCustomers && dbCustomers.length > 0) {
+          custList = dbCustomers as UserProfile[];
+        } else {
+          try {
+            const { data: rpcCustomers } = await supabase.rpc('sp_admin_get_customers');
+            if (rpcCustomers && rpcCustomers.length > 0) {
+              custList = rpcCustomers as UserProfile[];
+            }
+          } catch (rpcErr) {
+            console.warn('sp_admin_get_customers RPC notice:', rpcErr);
           }
-        } catch (rpcErr) {
-          console.warn('sp_admin_get_customers RPC notice:', rpcErr);
         }
       }
       if (custList.length > 0) {
         setCustomers(custList);
         try { localStorage.setItem('mh_mahdy_customers', JSON.stringify(custList)); } catch {}
+      }
 
-        // Keep current customer session in sync with database status (e.g. approval_status)
-        const savedUserStr = typeof window !== 'undefined' ? localStorage.getItem('mh_mahdy_user') : null;
-        const currentUserId = savedUserStr ? JSON.parse(savedUserStr)?.id : null;
-        if (currentUserId) {
-          const freshSelf = custList.find((c) => c.id === currentUserId);
-          if (freshSelf) {
-            setCurrentUser((prev) => {
-              const repId = freshSelf.assigned_sales_rep_id || prev?.assigned_sales_rep_id;
-              const rep = staffMembers.find((s) => s.id === repId);
-              const merged: UserProfile = {
-                ...freshSelf,
-                assigned_sales_rep_id: repId,
-                assigned_sales_rep_name: freshSelf.assigned_sales_rep_name || rep?.full_name || prev?.assigned_sales_rep_name,
-                assigned_sales_rep_phone: freshSelf.assigned_sales_rep_phone || rep?.phone || prev?.assigned_sales_rep_phone,
-              };
-              try { localStorage.setItem('mh_mahdy_user', JSON.stringify(merged)); } catch {}
-              return merged;
+      // Keep current customer session in sync via secure sp_customer_login RPC (no bulk profile read as anon)
+      const savedUserStr = typeof window !== 'undefined' ? localStorage.getItem('mh_mahdy_user') : null;
+      if (savedUserStr && !resolvedStaffProfile) {
+        try {
+          const parsedSaved = JSON.parse(savedUserStr);
+          if (parsedSaved?.phone) {
+            const { data: loginSync } = await supabase.rpc('sp_customer_login', {
+              p_phone: parsedSaved.phone,
             });
+            if (loginSync?.success && loginSync.user) {
+              setCurrentUser(loginSync.user as UserProfile);
+              try { localStorage.setItem('mh_mahdy_user', JSON.stringify(loginSync.user)); } catch {}
+            }
           }
-        }
+        } catch {}
       }
 
       // Staff Members List (Admin, Sales, Warehouse, or any custom role staff)
@@ -1064,7 +1112,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const token = await getAuthToken();
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
 
         const res = await fetch('/api/admin/categories', {
           method: 'POST',
@@ -1112,7 +1159,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const token = await getAuthToken();
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
 
         const res = await fetch('/api/admin/categories', {
           method: 'PATCH',
@@ -1168,7 +1214,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const token = await getAuthToken();
         const headers: Record<string, string> = {};
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
 
         const res = await fetch(`/api/admin/categories?id=${id}`, {
           method: 'DELETE',
@@ -1234,7 +1279,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const token = await getAuthToken();
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
 
         const res = await fetch('/api/admin/products', {
           method: 'POST',
@@ -1267,7 +1311,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const token = await getAuthToken();
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
 
         const res = await fetch('/api/admin/products', {
           method: 'PATCH',
@@ -1302,7 +1345,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const token = await getAuthToken();
         const headers: Record<string, string> = {};
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        if (staffSession?.id) headers['x-staff-id'] = staffSession.id;
 
         const res = await fetch(`/api/admin/products?id=${id}`, {
           method: 'DELETE',
@@ -2265,7 +2307,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     const newOrder: Order = {
       id: orderId,
-      order_number: orderNumber,
+      order_number: '',
       customer_id: currentUser.id,
       customer_name: currentUser.full_name,
       customer_phone: currentUser.phone,
@@ -2281,9 +2323,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       created_at: new Date().toISOString(),
     };
 
-    setOrders((prev) => [newOrder, ...prev]);
-    clearCart();
-
     if (isSupabaseConfigured()) {
       try {
         const itemsPayload = newOrder.items.map((it) => ({
@@ -2291,76 +2330,51 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           product_id: it.product_id,
           model_id: it.model_id || null,
           quantity: it.quantity,
-          unit_price: it.unit_price,
-          subtotal: it.subtotal,
         }));
 
-        // Try atomic procedure first (bypasses RLS, handles customer profile creation)
+        // Server-authoritative order creation (prices, total, sequential ORD-YYYYMMDD-NNNNN)
         const { data: rpcRes, error: rpcErr } = await supabase.rpc('sp_create_pending_order', {
           p_customer_name: currentUser.full_name,
           p_customer_phone: currentUser.phone,
           p_customer_company: currentUser.company_name || null,
           p_shipping_address: shippingAddress,
           p_notes: notes || null,
-          p_total_amount: newOrder.total_amount,
+          p_total_amount: 0,
           p_sales_agent_id: newOrder.sales_agent_id || null,
           p_items: itemsPayload,
         });
 
-        if (!rpcErr && rpcRes && rpcRes.success) {
-          if (rpcRes.order_id) newOrder.id = rpcRes.order_id;
-          if (rpcRes.order_number) newOrder.order_number = rpcRes.order_number;
-          if (rpcRes.customer_id) {
-            newOrder.customer_id = rpcRes.customer_id;
-            currentUser.id = rpcRes.customer_id;
-            try { localStorage.setItem('mh_mahdy_user', JSON.stringify(currentUser)); } catch {}
+        if (rpcErr || !rpcRes || !rpcRes.success) {
+          console.error('sp_create_pending_order failed:', rpcErr || rpcRes);
+          if (typeof window !== 'undefined') {
+            alert(rpcRes?.message || rpcErr?.message || 'تعذر تسجيل الطلب حالياً، يرجى المحاولة مرة أخرى');
           }
-        } else {
-          if (rpcErr) console.warn('sp_create_pending_order RPC failed, falling back to direct table insert:', rpcErr);
-
-          // Direct table insert fallback: ensure profile exists first
-          await supabase.from('user_profiles').upsert({
-            id: currentUser.id,
-            full_name: currentUser.full_name,
-            phone: currentUser.phone,
-            company_name: currentUser.company_name,
-            role: 'customer',
-            assigned_sales_rep_id: newOrder.sales_agent_id || null,
-            is_active: true,
-          }, { onConflict: 'phone' });
-
-          const { error: oErr } = await supabase.from('orders').insert({
-            id: orderId,
-            order_number: orderNumber,
-            customer_id: currentUser.id,
-            sales_agent_id: newOrder.sales_agent_id || null,
-            status: 'pending',
-            total_amount: newOrder.total_amount,
-            shipping_address: shippingAddress,
-            notes: notes || null,
-          });
-
-          if (!oErr) {
-            const directItems = newOrder.items.map((it) => ({
-              id: it.id,
-              order_id: orderId,
-              product_id: it.product_id,
-              model_id: it.model_id || null,
-              quantity: it.quantity,
-              unit_price: it.unit_price,
-              subtotal: it.subtotal,
-            }));
-            await supabase.from('order_items').insert(directItems);
-          } else {
-            console.error('Supabase orders insert error:', oErr);
-          }
+          return null;
         }
+
+        if (rpcRes.order_id) newOrder.id = rpcRes.order_id;
+        if (rpcRes.order_number) newOrder.order_number = rpcRes.order_number;
+        if (rpcRes.total_amount !== undefined) newOrder.total_amount = Number(rpcRes.total_amount);
+        if (rpcRes.customer_id) {
+          newOrder.customer_id = rpcRes.customer_id;
+          currentUser.id = rpcRes.customer_id;
+          try { localStorage.setItem('mh_mahdy_user', JSON.stringify(currentUser)); } catch {}
+        }
+
+        setOrders((prev) => [newOrder, ...prev]);
+        clearCart();
         fetchCustomerOrders(currentUser.id, currentUser.phone);
+        return newOrder;
       } catch (err) {
         console.error('Supabase placePendingOrder error:', err);
+        return null;
       }
     }
 
+    // Offline demo fallback (only when Supabase is not configured)
+    newOrder.order_number = orderNumber;
+    setOrders((prev) => [newOrder, ...prev]);
+    clearCart();
     return newOrder;
   };
 
@@ -2432,7 +2446,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return { success: true, message: 'تم إلغاء الطلب بنجاح' };
   };
 
-  // Update Order Status (Pending -> Preparation [Deducts stock] -> Shipping -> Delivered / Returned)
+  // Update Order Status (Pending -> Preparation [Freezes cost & deducts matrix stock] -> Shipping -> Delivered / Returned)
   const updateOrderStatus = async (
     orderId: string,
     newStatus: OrderStatus,
@@ -2441,40 +2455,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     waybillNumber?: string,
     returnReason?: ReturnReason,
     returnNotes?: string
-  ) => {
-    setOrders((prev) =>
-      prev.map((order) => {
-        if (order.id !== orderId) return order;
-
-        // Inventory Hold: Deduct stock when moving from pending to preparation
-        if (order.status === 'pending' && newStatus === 'preparation') {
-          setProducts((currentProducts) =>
-            currentProducts.map((p) => {
-              const orderItemsForProduct = order.items.filter((item) => item.product_id === p.id);
-              if (orderItemsForProduct.length === 0 || !p.matrix_items) return p;
-
-              const updatedMatrix = deductStockForOrder(p.matrix_items, orderItemsForProduct);
-              return { ...p, matrix_items: updatedMatrix };
-            })
-          );
-        }
-
-        const nowIso = new Date().toISOString();
-        return {
-          ...order,
-          status: newStatus,
-          carrier_name: carrierName || order.carrier_name,
-          waybill_number: waybillNumber || order.waybill_number,
-          tracking_notes: trackingNotes || order.tracking_notes,
-          return_reason: returnReason || order.return_reason,
-          return_notes: returnNotes || order.return_notes,
-          confirmed_at: newStatus === 'preparation' ? (order.confirmed_at || nowIso) : order.confirmed_at,
-          shipped_at: newStatus === 'shipping' ? (order.shipped_at || nowIso) : order.shipped_at,
-          delivered_at: newStatus === 'delivered' ? (order.delivered_at || nowIso) : order.delivered_at,
-          returned_at: newStatus === 'returned' ? (order.returned_at || nowIso) : order.returned_at,
-        };
-      })
-    );
+  ): Promise<{ success: boolean; message?: string }> => {
+    const currentOrder = orders.find((o) => o.id === orderId);
 
     if (isSupabaseConfigured()) {
       try {
@@ -2494,7 +2476,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (newStatus === 'returned') updatePayload.returned_at = nowIso;
 
         // Auto-assign sticky sales rep if order or customer is unassigned and current user is a sales agent
-        const currentOrder = orders.find((o) => o.id === orderId);
         if (currentOrder && staffSession && staffSession.role === 'sales_agent') {
           if (!currentOrder.sales_agent_id) {
             updatePayload.sales_agent_id = staffSession.id;
@@ -2511,7 +2492,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        await supabase.from('orders').update(updatePayload).eq('id', orderId);
+        const { error: updateErr } = await supabase
+          .from('orders')
+          .update(updatePayload)
+          .eq('id', orderId);
+
+        if (updateErr) {
+          console.error('Supabase updateOrderStatus rejected:', updateErr);
+          return {
+            success: false,
+            message: updateErr.message || 'تعذر تحديث حالة الطلب',
+          };
+        }
 
         // Audit log the status transition
         if (currentOrder && currentOrder.status !== newStatus) {
@@ -2526,30 +2518,57 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
 
         await refreshData();
-      } catch (err) {
+        return { success: true };
+      } catch (err: any) {
         console.warn('Supabase updateOrderStatus error:', err);
+        return { success: false, message: err?.message || 'حدث خطأ أثناء تحديث حالة الطلب' };
       }
     }
+
+    setOrders((prev) =>
+      prev.map((order) => {
+        if (order.id !== orderId) return order;
+        const nowIso = new Date().toISOString();
+        return {
+          ...order,
+          status: newStatus,
+          carrier_name: carrierName || order.carrier_name,
+          waybill_number: waybillNumber || order.waybill_number,
+          tracking_notes: trackingNotes || order.tracking_notes,
+          return_reason: returnReason || order.return_reason,
+          return_notes: returnNotes || order.return_notes,
+          confirmed_at: newStatus === 'preparation' ? (order.confirmed_at || nowIso) : order.confirmed_at,
+          shipped_at: newStatus === 'shipping' ? (order.shipped_at || nowIso) : order.shipped_at,
+          delivered_at: newStatus === 'delivered' ? (order.delivered_at || nowIso) : order.delivered_at,
+          returned_at: newStatus === 'returned' ? (order.returned_at || nowIso) : order.returned_at,
+        };
+      })
+    );
+    return { success: true };
   };
 
-  // Edit Order Items & Recalculate Total (Sales Rep / Admin)
+  // Edit Order Items & Recalculate Total (Sales Rep / Admin — pending & preparation only)
   const updateOrderItems = async (
     orderId: string,
     items: OrderItem[],
     editReason?: string
   ): Promise<{ success: boolean; message?: string }> => {
     try {
+      const token = await getAuthToken();
+      if (!token) {
+        return { success: false, message: 'جلسة الدخول غير صالحة، يرجى إعادة تسجيل الدخول' };
+      }
+
       const res = await fetch('/api/admin/orders', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          ...(staffSession?.id ? { 'x-staff-id': staffSession.id } : {}),
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           orderId,
           items,
           editReason,
-          staffId: staffSession?.id,
         }),
       });
 
@@ -2558,7 +2577,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { success: false, message: data.error || 'فشل تحديث الطلبية' };
       }
 
-      // Update local state
       setOrders((prev) =>
         prev.map((o) => {
           if (o.id !== orderId) return o;
@@ -2581,25 +2599,67 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // Record Partial or Full Return on Delivered Order (writes negative profit_events)
+  const recordOrderReturn = async (
+    orderId: string,
+    lines: Array<{ order_item_id: string; qty: number }>,
+    reason?: string
+  ): Promise<{ success: boolean; message?: string; returned_all?: boolean }> => {
+    try {
+      const token = await getAuthToken();
+      if (!token) {
+        return { success: false, message: 'جلسة الدخول غير صالحة، يرجى إعادة تسجيل الدخول' };
+      }
+
+      const res = await fetch('/api/admin/orders/return', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ orderId, lines, reason }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        return { success: false, message: data.error || 'فشل تسجيل المرتجع' };
+      }
+
+      await refreshData();
+      return {
+        success: true,
+        returned_all: Boolean(data.returned_all),
+        message: data.message,
+      };
+    } catch (err: any) {
+      console.error('recordOrderReturn error:', err);
+      return { success: false, message: err?.message || 'حدث خطأ أثناء الاتصال بالخادم' };
+    }
+  };
+
   const addOrderDeposit = async (
     orderId: string,
     amount: number,
     notes?: string
   ): Promise<{ success: boolean; message?: string }> => {
     try {
+      const token = await getAuthToken();
+      if (!token) {
+        return { success: false, message: 'جلسة الدخول غير صالحة، يرجى إعادة تسجيل الدخول' };
+      }
+
       const res = await fetch('/api/admin/orders/deposit', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(staffSession?.id ? { 'x-staff-id': staffSession.id } : {}),
+          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ orderId, amount, notes, staffId: staffSession?.id }),
+        body: JSON.stringify({ orderId, amount, notes }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
         return { success: false, message: data.error || 'فشل تسجيل الدفعة' };
       }
-      // Update local state
       setOrders((prev) =>
         prev.map((o) =>
           o.id !== orderId
@@ -2622,18 +2682,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteOrder = async (orderId: string): Promise<{ success: boolean; message?: string }> => {
     try {
+      const token = await getAuthToken();
+      if (!token) {
+        return { success: false, message: 'جلسة الدخول غير صالحة، يرجى إعادة تسجيل الدخول' };
+      }
+
       const res = await fetch(`/api/admin/orders?orderId=${orderId}`, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
-          ...(staffSession?.id ? { 'x-staff-id': staffSession.id } : {}),
+          Authorization: `Bearer ${token}`,
         },
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
         return { success: false, message: data.error || 'فشل حذف الطلبية' };
       }
-      // Remove from local state
       setOrders((prev) => prev.filter((o) => o.id !== orderId));
       return { success: true, message: 'تم حذف الطلبية بنجاح' };
     } catch (err: any) {
@@ -3429,6 +3493,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         cancelCustomerOrder,
         updateOrderStatus,
         updateOrderItems,
+        recordOrderReturn,
         addOrderDeposit,
         deleteOrder,
 

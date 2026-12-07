@@ -89,13 +89,12 @@ export async function uploadImage(file: File, folder: string = 'general'): Promi
     formData.append('file', compressedFile);
     formData.append('folder', folder);
 
-    // Attach staff session header if available in localStorage
+    // Attach authenticated staff Bearer token
     const headers: Record<string, string> = {};
     try {
-      const stored = localStorage.getItem('mh_mahdy_staff');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed?.id) headers['x-staff-id'] = parsed.id;
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        headers['Authorization'] = `Bearer ${session.access_token}`;
       }
     } catch {}
 

@@ -1,95 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
 import { normalizeEgyptianPhone } from '@/utils/phoneUtils';
-
-function getSupabaseAdmin() {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    return null;
-  }
-
-  return createClient(supabaseUrl, serviceRoleKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-    },
-  });
-}
-
-// ── RBAC Security Guard: Verify Caller is an Active Admin ──
-async function verifyAdminCaller(request: NextRequest, supabaseAdmin: any) {
-  const authHeader = request.headers.get('authorization');
-  const token = authHeader?.replace(/^Bearer\s+/i, '');
-  const staffId = request.headers.get('x-staff-id');
-
-  // Case 1: Bearer token provided
-  if (token) {
-    const { data: { user: callerUser }, error: callerAuthError } = await supabaseAdmin.auth.getUser(token);
-    if (!callerAuthError && callerUser) {
-      let { data: callerProfile } = await supabaseAdmin
-        .from('user_profiles')
-        .select('id, role, full_name, email')
-        .eq('auth_user_id', callerUser.id)
-        .maybeSingle();
-
-      // Email fallback: link auth_user_id if not yet linked
-      if (!callerProfile && callerUser.email) {
-        const { data: byEmail } = await supabaseAdmin
-          .from('user_profiles')
-          .select('id, role, full_name, email')
-          .eq('email', callerUser.email)
-          .maybeSingle();
-        if (byEmail) {
-          callerProfile = byEmail;
-          await supabaseAdmin
-            .from('user_profiles')
-            .update({ auth_user_id: callerUser.id })
-            .eq('id', byEmail.id);
-        }
-      }
-
-      if (callerProfile && callerProfile.role === 'admin') {
-        return { callerProfile, callerUser };
-      }
-    }
-  }
-
-  // Case 2: x-staff-id header fallback (for admin staff sessions)
-  if (staffId) {
-    const { data: staffProfile } = await supabaseAdmin
-      .from('user_profiles')
-      .select('id, role, full_name, email')
-      .eq('id', staffId)
-      .eq('is_active', true)
-      .maybeSingle();
-
-    if (staffProfile && staffProfile.role === 'admin') {
-      return { callerProfile: staffProfile, callerUser: null };
-    }
-  }
-
-  return {
-    error: 'صلاحية مرفوضة: هذه العملية مقصورة حصراً على مدير النظام (Admin)',
-    status: 403,
-  };
-}
+import { verifyStaffCaller, isAdminProfile } from '@/lib/adminAuth';
 
 // =============================================================================
 // POST: Add new staff member
 // =============================================================================
 export async function POST(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: false, error: 'إعدادات قاعدة البيانات غير مكتملة في الخادم' }, { status: 500 });
-    }
-
-    const authCheck = await verifyAdminCaller(request, supabaseAdmin);
-    if ('error' in authCheck) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: authCheck.status });
-    }
+    const auth = await verifyStaffCaller(
+      request,
+      isAdminProfile,
+      'صلاحية مرفوضة: هذه العملية مقصورة حصراً على مدير النظام (Admin)'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin } = auth;
 
     const body = await request.json();
     const { fullName, email, phone, role, password, customRoleId } = body;
@@ -351,15 +275,13 @@ export async function POST(request: NextRequest) {
 // =============================================================================
 export async function PATCH(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: false, error: 'إعدادات قاعدة البيانات غير مكتملة في الخادم' }, { status: 500 });
-    }
-
-    const authCheck = await verifyAdminCaller(request, supabaseAdmin);
-    if ('error' in authCheck) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: authCheck.status });
-    }
+    const auth = await verifyStaffCaller(
+      request,
+      isAdminProfile,
+      'صلاحية مرفوضة: هذه العملية مقصورة حصراً على مدير النظام (Admin)'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin, profile: callerProfile } = auth;
 
     const body = await request.json();
     const { id, fullName, phone, role, password, customRoleId, isActive } = body;
@@ -380,7 +302,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     // Self-lockout prevention: Admin cannot remove admin role from themselves
-    if (authCheck.callerProfile.id === id && role && role !== 'admin') {
+    if (callerProfile.id === id && role && role !== 'admin') {
       return NextResponse.json(
         { success: false, error: 'لا يمكنك تغيير دورك من مدير نظام (Admin) لمنع إغلاق لوحة التحكم على نفسك' },
         { status: 400 }
@@ -492,15 +414,13 @@ export async function PATCH(request: NextRequest) {
 // =============================================================================
 export async function DELETE(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: false, error: 'إعدادات قاعدة البيانات غير مكتملة في الخادم' }, { status: 500 });
-    }
-
-    const authCheck = await verifyAdminCaller(request, supabaseAdmin);
-    if ('error' in authCheck) {
-      return NextResponse.json({ success: false, error: authCheck.error }, { status: authCheck.status });
-    }
+    const auth = await verifyStaffCaller(
+      request,
+      isAdminProfile,
+      'صلاحية مرفوضة: هذه العملية مقصورة حصراً على مدير النظام (Admin)'
+    );
+    if (!auth.ok) return auth.response;
+    const { supabaseAdmin, profile: callerProfile } = auth;
 
     const { searchParams } = new URL(request.url);
     let id = searchParams.get('id');
@@ -517,7 +437,7 @@ export async function DELETE(request: NextRequest) {
     }
 
     // Self-deletion prevention
-    if (authCheck.callerProfile.id === id) {
+    if (callerProfile.id === id) {
       return NextResponse.json(
         { success: false, error: 'لا يمكنك حذف حسابك الحالي الذي تستخدمه لتسجيل الدخول' },
         { status: 400 }

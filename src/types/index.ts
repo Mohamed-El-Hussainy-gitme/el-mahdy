@@ -95,6 +95,7 @@ export interface OrderItem {
   model_id?: string;
   model_name?: string;
   quantity: number;
+  returned_quantity?: number;
   unit_price: number;
   subtotal: number;
 }
@@ -128,6 +129,43 @@ export interface Order {
   deposit_amount?: number;
   deposit_notes?: string;
   deposit_recorded_at?: string;
+}
+
+export type ProfitBucket = 'day' | 'week' | 'month' | 'year';
+export type ProfitBasis = 'event' | 'sale';
+
+export interface ProfitPeriodRow {
+  period_start: string;
+  revenue: number;
+  cost?: number;
+  profit?: number;
+  invoices: number;
+  estimated_revenue?: number;
+}
+
+export interface ProfitInvoiceRow {
+  order_id: string;
+  order_number: string;
+  customer_name: string;
+  sales_agent_name: string;
+  status: string;
+  delivered_at?: string;
+  returned_at?: string;
+  deposit_amount: number;
+  revenue: number;
+  cost: number;
+  profit: number;
+  estimated_revenue: number;
+  return_events: number;
+}
+
+export interface ProfitAgentRow {
+  sales_agent_id: string | null;
+  sales_agent_name: string;
+  revenue: number;
+  cost: number;
+  profit: number;
+  invoices: number;
 }
 
 export type AssignmentType = 'auto_fair_distribution' | 'customer_choice' | 'admin_transfer';

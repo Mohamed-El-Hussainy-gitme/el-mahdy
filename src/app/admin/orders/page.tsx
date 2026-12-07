@@ -12,6 +12,7 @@ export default function AdminOrdersPage() {
     masterModels,
     updateOrderStatus,
     updateOrderItems,
+    recordOrderReturn,
     addOrderDeposit,
     deleteOrder,
     assignCustomerSalesRep,
@@ -27,6 +28,7 @@ export default function AdminOrdersPage() {
       masterModels={masterModels}
       onUpdateOrderStatus={updateOrderStatus}
       onUpdateOrderItems={updateOrderItems}
+      onRecordOrderReturn={recordOrderReturn}
       onAddOrderDeposit={addOrderDeposit}
       onDeleteOrder={deleteOrder}
       onAssignSalesRep={assignCustomerSalesRep}

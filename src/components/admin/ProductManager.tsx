@@ -414,14 +414,24 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
                       {/* Cost Price & Margin (Admin Only) */}
                       {isAdmin && (
                         <td className="p-3.5 whitespace-nowrap">
-                          <div className="font-mono text-slate-700 font-bold text-xs">
-                            {p.cost_price ? `${p.cost_price.toFixed(2)} ج.م` : '-'}
-                          </div>
-                          {p.cost_price && p.price > 0 ? (
-                            <div className="text-[10px] text-emerald-600 font-bold mt-0.5">
-                              هامش: {(((p.price - p.cost_price) / p.price) * 100).toFixed(0)}%
-                            </div>
-                          ) : null}
+                          {p.cost_price !== undefined && p.cost_price > 0 ? (
+                            <>
+                              <div className="font-mono text-slate-700 font-bold text-xs">
+                                {p.cost_price.toFixed(2)} ج.م
+                              </div>
+                              {p.price > 0 && (
+                                <div className="text-[10px] text-emerald-600 font-bold mt-0.5">
+                                  هامش: {(((p.price - p.cost_price) / p.price) * 100).toFixed(0)}%
+                                </div>
+                              )}
+                            </>
+                          ) : p.cost_price === 0 ? (
+                            <span className="inline-block text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 rounded">
+                              0 ج.م (يُمنع التأكيد)
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-xs">...</span>
+                          )}
                         </td>
                       )}
 
