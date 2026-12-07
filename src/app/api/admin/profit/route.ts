@@ -73,7 +73,7 @@ export async function GET(req: NextRequest) {
     const hasFullProfitAccess = canEditOrReturnOrdersAdminOrManager(profile);
 
     if (hasFullProfitAccess) {
-      const [periodsRes, invoicesRes, agentsRes] = await Promise.all([
+      const [periodsRes, invoicesRes, agentsRes, topModelsRes] = await Promise.all([
         supabaseUser.rpc('rpt_profit', {
           p_from: fromParam,
           p_to: toParam,
@@ -90,6 +90,7 @@ export async function GET(req: NextRequest) {
           p_to: toParam,
           p_basis: basisParam,
         }),
+        supabaseUser.rpc('rpt_top_models', { p_limit: 5 }),
       ]);
 
       if (periodsRes.error) {
@@ -106,6 +107,7 @@ export async function GET(req: NextRequest) {
         cost: Number(r.cost) || 0,
         profit: Number(r.profit) || 0,
         invoices: Number(r.invoices) || 0,
+        return_invoices: Number(r.return_invoices) || 0,
         estimated_revenue: Number(r.estimated_revenue) || 0,
       }));
 
@@ -134,15 +136,42 @@ export async function GET(req: NextRequest) {
         invoices: Number(r.invoices) || 0,
       }));
 
+      const topModels = (topModelsRes.data || []).map((r: any) => ({
+        modelName: String(r.model_name || ''),
+        quantity: Number(r.quantity) || 0,
+        revenue: Number(r.revenue) || 0,
+      }));
+
       const summary = periods.reduce(
-        (acc: { revenue: number; cost: number; profit: number; estimated_revenue: number; invoices: number }, row: any) => ({
+        (
+          acc: {
+            revenue: number;
+            cost: number;
+            profit: number;
+            estimated_revenue: number;
+            invoices: number;
+            return_invoices: number;
+            active_orders: number;
+          },
+          row: any
+        ) => ({
           revenue: acc.revenue + row.revenue,
           cost: acc.cost + row.cost,
           profit: acc.profit + row.profit,
           estimated_revenue: acc.estimated_revenue + row.estimated_revenue,
-          invoices: invoices.length,
+          invoices: acc.invoices + row.invoices,
+          return_invoices: acc.return_invoices + (row.return_invoices || 0),
+          active_orders: invoices.length,
         }),
-        { revenue: 0, cost: 0, profit: 0, estimated_revenue: 0, invoices: invoices.length }
+        {
+          revenue: 0,
+          cost: 0,
+          profit: 0,
+          estimated_revenue: 0,
+          invoices: 0,
+          return_invoices: 0,
+          active_orders: invoices.length,
+        }
       );
 
       return NextResponse.json({
@@ -156,34 +185,46 @@ export async function GET(req: NextRequest) {
         periods,
         invoices,
         byAgent,
+        topModels,
       });
     }
 
     // Sales Agent scope: strictly own revenue only, WITHOUT any cost or profit columns
-    const { data: repRows, error: repErr } = await supabaseUser.rpc('rpt_sales_agent_revenue', {
-      p_from: fromParam,
-      p_to: toParam,
-      p_bucket: bucketParam,
-      p_basis: basisParam,
-    });
+    const [repRes, topModelsRes] = await Promise.all([
+      supabaseUser.rpc('rpt_sales_agent_revenue', {
+        p_from: fromParam,
+        p_to: toParam,
+        p_bucket: bucketParam,
+        p_basis: basisParam,
+      }),
+      supabaseUser.rpc('rpt_top_models', { p_limit: 5 }),
+    ]);
 
-    if (repErr) {
-      console.error('rpt_sales_agent_revenue RPC error:', repErr);
-      return NextResponse.json({ success: false, error: repErr.message }, { status: 403 });
+    if (repRes.error) {
+      console.error('rpt_sales_agent_revenue RPC error:', repRes.error);
+      return NextResponse.json({ success: false, error: repRes.error.message }, { status: 403 });
     }
 
-    const periods = (repRows || []).map((r: any) => ({
+    const periods = (repRes.data || []).map((r: any) => ({
       period_start: String(r.period_start),
       revenue: Number(r.revenue) || 0,
       invoices: Number(r.invoices) || 0,
+      return_invoices: Number(r.return_invoices) || 0,
+    }));
+
+    const topModels = (topModelsRes.data || []).map((r: any) => ({
+      modelName: String(r.model_name || ''),
+      quantity: Number(r.quantity) || 0,
+      revenue: Number(r.revenue) || 0,
     }));
 
     const summary = periods.reduce(
-      (acc: { revenue: number; invoices: number }, row: any) => ({
+      (acc: { revenue: number; invoices: number; return_invoices: number }, row: any) => ({
         revenue: acc.revenue + row.revenue,
         invoices: acc.invoices + row.invoices,
+        return_invoices: acc.return_invoices + (row.return_invoices || 0),
       }),
-      { revenue: 0, invoices: 0 }
+      { revenue: 0, invoices: 0, return_invoices: 0 }
     );
 
     return NextResponse.json({
@@ -195,6 +236,7 @@ export async function GET(req: NextRequest) {
       basis: basisParam,
       summary,
       periods,
+      topModels,
     });
   } catch (err: any) {
     console.error('GET /api/admin/profit error:', err);

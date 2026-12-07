@@ -56,6 +56,7 @@ export function CustomerManager({ currentRole, staffProfile, customRoles: _custo
     staffSession,
     staffMembers,
     salesRepAssignments,
+    customerSpendMap,
     getSalesRepPerformanceReports,
   } = useStore();
 
@@ -148,23 +149,31 @@ export function CustomerManager({ currentRole, staffProfile, customRoles: _custo
     return map;
   }, [salesAgents, customers]);
 
-  // Compute spend and order count per customer
+  // Compute order count per customer (operational) and net spend strictly from profit_events
   const customerStats = useMemo(() => {
     const map: Record<string, { orderCount: number; totalSpent: number; lastOrderDate?: string }> = {};
     orders.forEach((o) => {
       if (!map[o.customer_id]) {
-        map[o.customer_id] = { orderCount: 0, totalSpent: 0 };
+        map[o.customer_id] = {
+          orderCount: 0,
+          totalSpent: customerSpendMap[o.customer_id]?.netRevenue || 0,
+        };
       }
       map[o.customer_id].orderCount += 1;
-      if (o.status === 'delivered') {
-        map[o.customer_id].totalSpent += Number(o.total_amount) || 0;
-      }
       if (!map[o.customer_id].lastOrderDate || o.created_at > map[o.customer_id].lastOrderDate!) {
         map[o.customer_id].lastOrderDate = o.created_at;
       }
     });
+    // Include any customers present in profit_events even if orders array filtered differently
+    Object.entries(customerSpendMap).forEach(([custId, spend]) => {
+      if (!map[custId]) {
+        map[custId] = { orderCount: spend.saleInvoices, totalSpent: spend.netRevenue };
+      } else {
+        map[custId].totalSpent = spend.netRevenue;
+      }
+    });
     return map;
-  }, [orders]);
+  }, [orders, customerSpendMap]);
 
   // Pending Approvals List
   const pendingCustomers = useMemo(() => {
@@ -1840,7 +1849,7 @@ export function CustomerManager({ currentRole, staffProfile, customRoles: _custo
       {/* ════════════════════════════════════════════════════════════════════════ */}
       {viewingCustomer && (() => {
         const custOrders = orders.filter((o) => o.customer_id === viewingCustomer.id);
-        const totalSpent = custOrders.filter((o) => o.status === 'delivered').reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
+        const totalSpent = customerSpendMap[viewingCustomer.id]?.netRevenue || 0;
         const custRep = viewingCustomer.assigned_sales_rep_id
           ? salesAgents.find((sa) => sa.id === viewingCustomer.assigned_sales_rep_id)
           : null;

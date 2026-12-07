@@ -213,10 +213,7 @@ export default function AccountPage() {
   );
 
   const totalSpent = useMemo(
-    () =>
-      myOrders
-        .filter((o) => o.status === 'delivered')
-        .reduce((sum, o) => sum + Number(o.total_amount), 0),
+    () => myOrders.reduce((sum, o) => sum + (Number(o.realized_revenue) || 0), 0),
     [myOrders]
   );
 

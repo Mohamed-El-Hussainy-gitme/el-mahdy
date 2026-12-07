@@ -29,7 +29,15 @@ import {
   ProfitBucket,
   ProfitInvoiceRow,
   ProfitPeriodRow,
+  TopModelStat,
 } from '@/types';
+
+function formatMoney(val: number | undefined | null): string {
+  return (Number(val) || 0).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
 
 function getCairoDateIso(daysOffset = 0): string {
   const target = new Date(Date.now() + daysOffset * 86400000);
@@ -70,10 +78,13 @@ export function ExecutiveDashboard() {
     profit?: number;
     estimated_revenue?: number;
     invoices: number;
-  }>({ revenue: 0, cost: 0, profit: 0, estimated_revenue: 0, invoices: 0 });
+    return_invoices?: number;
+    active_orders?: number;
+  }>({ revenue: 0, cost: 0, profit: 0, estimated_revenue: 0, invoices: 0, return_invoices: 0, active_orders: 0 });
   const [profitPeriods, setProfitPeriods] = useState<ProfitPeriodRow[]>([]);
   const [profitInvoices, setProfitInvoices] = useState<ProfitInvoiceRow[]>([]);
   const [profitByAgent, setProfitByAgent] = useState<ProfitAgentRow[]>([]);
+  const [topModels, setTopModels] = useState<TopModelStat[]>([]);
 
   const fetchProfitReport = useCallback(async () => {
     if (!canViewFinancialReport || !fromDate || !toDate) return;
@@ -103,10 +114,11 @@ export function ExecutiveDashboard() {
         setProfitError(data.error || 'تعذر تحميل بيانات الأرباح');
       } else {
         setProfitScope(data.scope);
-        setProfitSummary(data.summary || { revenue: 0, invoices: 0 });
+        setProfitSummary(data.summary || { revenue: 0, invoices: 0, return_invoices: 0 });
         setProfitPeriods(data.periods || []);
         setProfitInvoices(data.invoices || []);
         setProfitByAgent(data.byAgent || []);
+        setTopModels(data.topModels || []);
       }
     } catch (err: any) {
       setProfitError(err?.message || 'حدث خطأ أثناء جلب تقرير الأرباح');
@@ -212,31 +224,7 @@ export function ExecutiveDashboard() {
     };
   }, [orders, products, customers, shortages, isSalesAgent, staffSession]);
 
-  // Top ordered models calculation (Based strictly on completed delivered orders)
-  const topModels = useMemo(() => {
-    const counts: Record<string, { brand: string; modelName: string; quantity: number; revenue: number }> = {};
-    orders.forEach((o) => {
-      if (o.status !== 'delivered') return;
-      o.items.forEach((item) => {
-        if (item.model_name) {
-          const key = item.model_name;
-          if (!counts[key]) {
-            counts[key] = {
-              brand: '',
-              modelName: item.model_name,
-              quantity: 0,
-              revenue: 0,
-            };
-          }
-          counts[key].quantity += item.quantity;
-          counts[key].revenue += item.subtotal;
-        }
-      });
-    });
-    return Object.values(counts)
-      .sort((a, b) => b.quantity - a.quantity)
-      .slice(0, 5);
-  }, [orders]);
+  // Top ordered models come exclusively from profit_events via /api/admin/profit (topModels state)
 
   // Low Stock Items (Matrix items with <= 10 pieces)
   const lowStockItems = useMemo(() => {
@@ -298,30 +286,28 @@ export function ExecutiveDashboard() {
           ) : canViewFinancialReport ? (
             <>
               <span className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono tracking-tight block">
-                {profitSummary.revenue.toLocaleString('ar-EG', {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}{' '}
-                ج.م
+                {formatMoney(profitSummary.revenue)} ج.م
               </span>
               {profitScope === 'full' && (
                 <div className="mt-2 pt-2 border-t border-white/15 space-y-1 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-300">التكلفة المتجمّدة:</span>
                     <span className="font-bold text-slate-200 font-mono">
-                      {(profitSummary.cost || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                      {formatMoney(profitSummary.cost)} ج.م
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-emerald-300 font-bold">صافي الربح المحقق:</span>
                     <span className="font-black text-emerald-300 font-mono text-sm">
-                      {(profitSummary.profit || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                      {formatMoney(profitSummary.profit)} ج.م
                     </span>
                   </div>
                 </div>
               )}
               <span className="text-[11px] text-emerald-300 font-bold block mt-1.5">
-                ✔ {profitSummary.invoices} فاتورة في الفترة ({fromDate} ← {toDate})
+                ✔ {profitSummary.invoices} فاتورة بيع
+                {(profitSummary.return_invoices || 0) > 0 ? ` • ${profitSummary.return_invoices} مرتجع` : ''}{' '}
+                ({fromDate} ← {toDate})
               </span>
             </>
           ) : (
@@ -336,7 +322,7 @@ export function ExecutiveDashboard() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-300">جاري التجهيز والشحن:</span>
                   <span className="font-bold text-sky-300 font-mono">
-                    {stats.inProgressRevenue.toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                    {formatMoney(stats.inProgressRevenue)} ج.م
                   </span>
                 </div>
               )}
@@ -344,7 +330,7 @@ export function ExecutiveDashboard() {
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-300">قيد المراجعة:</span>
                   <span className="font-bold text-amber-300 font-mono">
-                    {stats.pendingRevenue.toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                    {formatMoney(stats.pendingRevenue)} ج.م
                   </span>
                 </div>
               )}
@@ -464,7 +450,7 @@ export function ExecutiveDashboard() {
               <span>
                 تنبيه شفافية: يوجد إيراد بقيمة{' '}
                 <strong className="font-mono">
-                  {(profitSummary.estimated_revenue || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                  {formatMoney(profitSummary.estimated_revenue)} ج.م
                 </strong>{' '}
                 مبني على تكلفة تقديرية (<span className="font-mono">estimated</span>) من فواتير سابقة أو بنود محذوفة.
               </span>
@@ -477,19 +463,19 @@ export function ExecutiveDashboard() {
               <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
                 <span className="text-[11px] font-bold text-sky-800 block">صافي الإيراد (من البنود)</span>
                 <span className="text-lg font-black text-[#0099DD] font-mono mt-1 block">
-                  {profitSummary.revenue.toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                  {formatMoney(profitSummary.revenue)} ج.م
                 </span>
               </div>
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
                 <span className="text-[11px] font-bold text-slate-600 block">التكلفة المتجمّدة</span>
                 <span className="text-lg font-black text-slate-800 font-mono mt-1 block">
-                  {(profitSummary.cost || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                  {formatMoney(profitSummary.cost)} ج.م
                 </span>
               </div>
               <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200">
                 <span className="text-[11px] font-bold text-emerald-800 block">صافي الربح</span>
                 <span className="text-lg font-black text-emerald-700 font-mono mt-1 block">
-                  {(profitSummary.profit || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                  {formatMoney(profitSummary.profit)} ج.م
                 </span>
               </div>
               <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200">
@@ -514,7 +500,8 @@ export function ExecutiveDashboard() {
                 <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                   <tr>
                     <th className="p-3">بداية الفترة</th>
-                    <th className="p-3">الفواتير</th>
+                    <th className="p-3">فواتير البيع</th>
+                    <th className="p-3">مرتجعات</th>
                     <th className="p-3">صافي الإيراد</th>
                     {profitScope === 'full' && (
                       <>
@@ -528,7 +515,7 @@ export function ExecutiveDashboard() {
                 <tbody className="divide-y divide-slate-100">
                   {profitPeriods.length === 0 ? (
                     <tr>
-                      <td colSpan={profitScope === 'full' ? 6 : 3} className="p-6 text-center text-slate-400">
+                      <td colSpan={profitScope === 'full' ? 7 : 4} className="p-6 text-center text-slate-400">
                         لا توجد أحداث بيع أو مرتجع مسجلة في هذه الفترة.
                       </td>
                     </tr>
@@ -536,25 +523,28 @@ export function ExecutiveDashboard() {
                     profitPeriods.map((row) => (
                       <tr key={row.period_start} className="hover:bg-slate-50">
                         <td className="p-3 font-mono font-bold text-slate-800">{row.period_start}</td>
-                        <td className="p-3 font-bold text-slate-700">{row.invoices}</td>
+                        <td className="p-3 font-mono font-bold text-slate-700">{row.invoices}</td>
+                        <td className="p-3 font-mono font-bold text-rose-600">
+                          {(row.return_invoices || 0) > 0 ? row.return_invoices : '-'}
+                        </td>
                         <td className="p-3 font-mono font-bold text-[#0099DD]">
-                          {row.revenue.toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                          {formatMoney(row.revenue)} ج.م
                         </td>
                         {profitScope === 'full' && (
                           <>
                             <td className="p-3 font-mono text-slate-600">
-                              {(row.cost || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                              {formatMoney(row.cost)} ج.م
                             </td>
                             <td
                               className={`p-3 font-mono font-black ${
                                 (row.profit || 0) >= 0 ? 'text-emerald-700' : 'text-rose-600'
                               }`}
                             >
-                              {(row.profit || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م
+                              {formatMoney(row.profit)} ج.م
                             </td>
                             <td className="p-3 font-mono text-amber-700">
                               {(row.estimated_revenue || 0) > 0
-                                ? `${(row.estimated_revenue || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2 })} ج.م`
+                                ? `${formatMoney(row.estimated_revenue)} ج.م`
                                 : '-'}
                             </td>
                           </>

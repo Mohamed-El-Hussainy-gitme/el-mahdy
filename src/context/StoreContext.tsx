@@ -204,6 +204,7 @@ interface StoreContextType {
   assignCustomerSalesRep: (customerId: string, salesRepId: string, notes?: string, reassignPendingOrders?: boolean) => Promise<{ success: boolean; message?: string }>;
   customerChangeSalesRep: (preferredSalesRepId?: string, notes?: string) => Promise<{ success: boolean; message?: string }>;
   getLeastLoadedSalesRep: () => UserProfile | null;
+  customerSpendMap: Record<string, { netRevenue: number; saleInvoices: number }>;
   getSalesRepPerformanceReports: () => SalesRepPerformanceReport[];
   adminCreateCustomer: (data: { full_name: string; phone: string; company_name?: string; sales_rep_id?: string; notes?: string }) => Promise<{ success: boolean; message?: string; customer?: UserProfile }>;
   adminUpdateCustomer: (id: string, updates: { full_name?: string; phone?: string; company_name?: string; sales_rep_id?: string; is_active?: boolean; notes?: string }) => Promise<{ success: boolean; message?: string }>;
@@ -288,6 +289,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [staffMembers, setStaffMembers] = useState<UserProfile[]>([]);
   const [customRoles, setCustomRoles] = useState<CustomRole[]>(DEFAULT_CUSTOM_ROLES);
   const [salesRepAssignments, setSalesRepAssignments] = useState<SalesRepAssignment[]>([]);
+  const [customerSpendMap, setCustomerSpendMap] = useState<Record<string, { netRevenue: number; saleInvoices: number }>>({});
+  const [salesRepFinancialsMap, setSalesRepFinancialsMap] = useState<Record<string, { netRevenue: number; saleInvoices: number }>>({});
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   // Filters
@@ -401,27 +404,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const { data: { session } } = await supabase.auth.getSession();
         if (session?.user) {
           activeSessionToken = session.access_token || null;
-          let { data: profile } = await supabase
+          const { data: profile } = await supabase
             .from('user_profiles')
             .select('*, custom_role:custom_roles(*)')
             .eq('auth_user_id', session.user.id)
             .maybeSingle();
-
-          // Fallback: match by email if auth_user_id link is pending
-          if (!profile && session.user.email) {
-            const { data: byEmail } = await supabase
-              .from('user_profiles')
-              .select('*, custom_role:custom_roles(*)')
-              .eq('email', session.user.email)
-              .maybeSingle();
-            if (byEmail) {
-              profile = byEmail;
-              await supabase
-                .from('user_profiles')
-                .update({ auth_user_id: session.user.id })
-                .eq('id', byEmail.id);
-            }
-          }
 
           if (profile && profile.role !== 'customer' && profile.is_active !== false) {
             resolvedStaffProfile = profile as UserProfile;
@@ -601,7 +588,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           .from('orders')
           .select(`
             *,
-            order_items(*, products(title_ar, sku), master_models(model_name)),
+            order_items(id, order_id, product_id, product_title, product_sku, model_id, quantity, returned_quantity, unit_price, subtotal, created_at, products(title_ar, sku), master_models(model_name)),
             customer:user_profiles!customer_id(full_name, phone, company_name),
             sales_agent:user_profiles!sales_agent_id(full_name, phone)
           `)
@@ -611,7 +598,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           console.warn('Orders join query error, falling back to simple select:', oErr);
           const { data: simpleData } = await supabase
             .from('orders')
-            .select('*, order_items(*)')
+            .select('*, order_items(id, order_id, product_id, product_title, product_sku, model_id, quantity, returned_quantity, unit_price, subtotal, created_at)')
             .order('created_at', { ascending: false });
           dbOrders = simpleData;
         } else {
@@ -904,6 +891,42 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (dbAssignments) {
         setSalesRepAssignments(dbAssignments as SalesRepAssignment[]);
         try { localStorage.setItem('mh_mahdy_rep_assignments', JSON.stringify(dbAssignments)); } catch {}
+      }
+
+      // Authoritative profit_events-backed spend & sales rep financials (authenticated staff only)
+      if (resolvedStaffProfile && activeSessionToken && resolvedStaffProfile.role !== 'warehouse_preparer') {
+        try {
+          const [repFinRes, custSpendRes] = await Promise.all([
+            supabase.rpc('rpt_sales_rep_financials'),
+            supabase.rpc('rpt_customer_spend'),
+          ]);
+          if (!repFinRes.error && Array.isArray(repFinRes.data)) {
+            const repMap: Record<string, { netRevenue: number; saleInvoices: number }> = {};
+            for (const row of repFinRes.data as any[]) {
+              if (row.sales_agent_id) {
+                repMap[row.sales_agent_id] = {
+                  netRevenue: Number(row.net_revenue) || 0,
+                  saleInvoices: Number(row.sale_invoices) || 0,
+                };
+              }
+            }
+            setSalesRepFinancialsMap(repMap);
+          }
+          if (!custSpendRes.error && Array.isArray(custSpendRes.data)) {
+            const cMap: Record<string, { netRevenue: number; saleInvoices: number }> = {};
+            for (const row of custSpendRes.data as any[]) {
+              if (row.customer_id) {
+                cMap[row.customer_id] = {
+                  netRevenue: Number(row.net_revenue) || 0,
+                  saleInvoices: Number(row.sale_invoices) || 0,
+                };
+              }
+            }
+            setCustomerSpendMap(cMap);
+          }
+        } catch (finErr) {
+          console.warn('profit_events summary RPC notice:', finErr);
+        }
       }
 
       // Inventory Adjustments
@@ -1727,42 +1750,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { success: false, message: msg };
       }
 
-      // 1. Fetch profile linked to this auth user
-      let { data: profile } = await supabase
+      // 1. Fetch profile strictly linked to auth_user_id (no email auto-linking)
+      const { data: profile } = await supabase
         .from('user_profiles')
         .select('*, custom_role:custom_roles(*)')
         .eq('auth_user_id', authData.user.id)
         .maybeSingle();
-
-      // 2. If not linked yet, check by email to auto-link
-      if (!profile) {
-        const { data: emailProfile } = await supabase
-          .from('user_profiles')
-          .select('*, custom_role:custom_roles(*)')
-          .eq('email', emailForAuth)
-          .maybeSingle();
-
-        if (emailProfile) {
-          await supabase
-            .from('user_profiles')
-            .update({ auth_user_id: authData.user.id })
-            .eq('id', emailProfile.id);
-          profile = { ...emailProfile, auth_user_id: authData.user.id };
-        } else if (emailForAuth === 'admin@elmahdy.com') {
-          // Auto-provision default admin profile if missing
-          const newAdminProfile: UserProfile = {
-            id: '00000004-0000-0000-0000-000000000001',
-            auth_user_id: authData.user.id,
-            full_name: 'إدارة متجر MH المهدي',
-            email: 'admin@elmahdy.com',
-            phone: '01000000001',
-            role: 'admin',
-            is_active: true,
-          };
-          await supabase.from('user_profiles').upsert(newAdminProfile);
-          profile = newAdminProfile;
-        }
-      }
 
       if (!profile) {
         await supabase.auth.signOut();
@@ -1912,6 +1905,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           sales_agent_id: co.sales_agent_id || undefined,
           status: co.status,
           total_amount: Number(co.total_amount),
+          realized_revenue: co.realized_revenue !== undefined ? Number(co.realized_revenue) : 0,
           shipping_address: co.shipping_address,
           carrier_name: co.carrier_name,
           waybill_number: co.waybill_number,
@@ -1930,6 +1924,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             model_id: it.model_id || undefined,
             model_name: it.model_name,
             quantity: it.quantity,
+            returned_quantity: Number(it.returned_quantity) || 0,
             unit_price: Number(it.unit_price),
             subtotal: Number(it.subtotal),
           })),
@@ -3210,10 +3205,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const pendingOrders = repOrders.filter((o) => o.status === 'pending').length;
       const deliveredOrders = repOrders.filter((o) => o.status === 'delivered').length;
       const returnedOrders = repOrders.filter((o) => o.status === 'returned').length;
-      const totalRevenue = repOrders
-        .filter((o) => o.status === 'delivered')
-        .reduce((sum, o) => sum + (Number(o.total_amount) || 0), 0);
-      const averageOrderValue = deliveredOrders > 0 ? totalRevenue / deliveredOrders : 0;
+      // Authoritative net revenue & sale invoice count strictly from profit_events
+      const fin = salesRepFinancialsMap[rep.id];
+      const totalRevenue = fin ? fin.netRevenue : 0;
+      const saleInvoicesCount = fin ? fin.saleInvoices : 0;
+      const averageOrderValue = saleInvoicesCount > 0 ? totalRevenue / saleInvoicesCount : 0;
       const conversionRate = totalOrders > 0 ? (deliveredOrders / totalOrders) * 100 : 0;
       const loadSharePercentage = (totalCustCount / totalAssignedCustomersAll) * 100;
 
@@ -3238,7 +3234,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         loadSharePercentage,
       };
     });
-  }, [staffMembers, customRoles, customers, salesRepAssignments, orders]);
+  }, [staffMembers, customRoles, customers, salesRepAssignments, orders, salesRepFinancialsMap]);
 
   // Custom Roles & Permissions Management (Admin)
   const addCustomRole = async (newRole: Omit<CustomRole, 'id' | 'created_at' | 'updated_at'>) => {
@@ -3471,6 +3467,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         assignCustomerSalesRep,
         customerChangeSalesRep,
         getLeastLoadedSalesRep,
+        customerSpendMap,
         getSalesRepPerformanceReports,
         adminCreateCustomer,
         adminUpdateCustomer,

@@ -116,28 +116,11 @@ export async function verifyStaffCaller(
     };
   }
 
-  let { data: profile } = await supabaseAdmin
+  const { data: profile } = await supabaseAdmin
     .from('user_profiles')
     .select('id, auth_user_id, role, full_name, email, is_active, custom_role_id, custom_role:custom_roles(*)')
     .eq('auth_user_id', user.id)
     .maybeSingle();
-
-  // Auto-link by email if auth_user_id wasn't stored yet
-  if (!profile && user.email) {
-    const { data: byEmail } = await supabaseAdmin
-      .from('user_profiles')
-      .select('id, auth_user_id, role, full_name, email, is_active, custom_role_id, custom_role:custom_roles(*)')
-      .eq('email', user.email)
-      .maybeSingle();
-
-    if (byEmail && byEmail.role !== 'customer') {
-      await supabaseAdmin
-        .from('user_profiles')
-        .update({ auth_user_id: user.id })
-        .eq('id', byEmail.id);
-      profile = { ...byEmail, auth_user_id: user.id };
-    }
-  }
 
   if (!profile || profile.is_active === false || profile.role === 'customer') {
     return {

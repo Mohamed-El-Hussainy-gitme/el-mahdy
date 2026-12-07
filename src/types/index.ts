@@ -129,6 +129,8 @@ export interface Order {
   deposit_amount?: number;
   deposit_notes?: string;
   deposit_recorded_at?: string;
+  // Authoritative realized revenue summed from profit_events
+  realized_revenue?: number;
 }
 
 export type ProfitBucket = 'day' | 'week' | 'month' | 'year';
@@ -140,7 +142,14 @@ export interface ProfitPeriodRow {
   cost?: number;
   profit?: number;
   invoices: number;
+  return_invoices?: number;
   estimated_revenue?: number;
+}
+
+export interface TopModelStat {
+  modelName: string;
+  quantity: number;
+  revenue: number;
 }
 
 export interface ProfitInvoiceRow {
