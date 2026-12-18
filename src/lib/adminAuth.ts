@@ -194,6 +194,18 @@ export function canEditOrReturnOrdersAdminOrManager(profile: VerifiedStaffProfil
   return profile.role === 'admin' || profile.custom_role?.can_manage_orders === true;
 }
 
+export function canViewProfitProfile(profile: VerifiedStaffProfile): boolean {
+  return profile.role === 'admin' || profile.custom_role?.can_view_profit === true;
+}
+
+export function canViewFinancialReportProfile(profile: VerifiedStaffProfile): boolean {
+  return (
+    canViewProfitProfile(profile) ||
+    profile.role === 'sales_agent' ||
+    profile.custom_role?.can_receive_customers === true
+  );
+}
+
 export function canViewOrdersProfile(profile: VerifiedStaffProfile): boolean {
   return (
     canManageOrdersProfile(profile) ||

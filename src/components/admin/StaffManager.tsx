@@ -30,6 +30,7 @@ import {
   Truck,
   Users,
   Settings,
+  DollarSign,
 } from 'lucide-react';
 import { UserProfile, UserRole, CustomRole } from '@/types';
 import { useStore } from '@/context/StoreContext';
@@ -97,6 +98,13 @@ export const PERMISSIONS_CONFIG = [
     icon: Settings,
     badge: 'الإعدادات',
   },
+  {
+    key: 'can_view_profit' as const,
+    label: 'عرض الأرباح والتكلفة',
+    desc: 'عرض تقارير الأرباح، صافي ربح الفواتير، تكلفة الشراء، وهامش الربح (مغلقة افتراضياً)',
+    icon: DollarSign,
+    badge: 'الأرباح والتكلفة',
+  },
 ];
 
 export function StaffManager({ currentRole }: StaffManagerProps) {
@@ -147,6 +155,7 @@ export function StaffManager({ currentRole }: StaffManagerProps) {
     can_manage_customers: false,
     can_manage_shortages: false,
     can_manage_settings: false,
+    can_view_profit: false,
   });
   const [deletingRole, setDeletingRole] = useState<CustomRole | null>(null);
 
@@ -355,6 +364,7 @@ export function StaffManager({ currentRole }: StaffManagerProps) {
       can_manage_customers: false,
       can_manage_shortages: false,
       can_manage_settings: false,
+      can_view_profit: false,
     });
     setFeedback(null);
     setIsRoleModalOpen(true);
@@ -373,6 +383,7 @@ export function StaffManager({ currentRole }: StaffManagerProps) {
       can_manage_customers: !!r.can_manage_customers,
       can_manage_shortages: !!r.can_manage_shortages,
       can_manage_settings: !!r.can_manage_settings,
+      can_view_profit: !!r.can_view_profit,
     });
     setFeedback(null);
     setIsRoleModalOpen(true);

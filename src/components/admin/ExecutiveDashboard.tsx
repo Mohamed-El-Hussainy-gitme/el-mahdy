@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '@/context/StoreContext';
 import { supabase } from '@/lib/supabase';
+import { canViewProfit } from '@/services/authService';
 import {
   ProfitAgentRow,
   ProfitBasis,
@@ -180,9 +181,8 @@ type ReportState =
   | { status: 'ready'; data: ProfitReportPayload };
 
 export function ExecutiveDashboard() {
-  const { orders, products, customers, shortages, staffSession } = useStore();
-  const isFullProfitViewer =
-    staffSession?.role === 'admin' || staffSession?.custom_role?.can_manage_orders === true;
+  const { orders, products, customers, shortages, staffSession, customRoles } = useStore();
+  const isFullProfitViewer = canViewProfit(staffSession?.role, staffSession, customRoles);
   const isSalesAgentViewer =
     !isFullProfitViewer &&
     (staffSession?.role === 'sales_agent' ||
@@ -955,7 +955,11 @@ export function ExecutiveDashboard() {
             </Link>
           </div>
 
-          {reportState.status === 'loading' ? (
+          {!canViewFinancialReport ? (
+            <div className="py-8 text-center text-xs text-slate-400">
+              إحصائيات الموديلات الأكثر طلباً متاحة لصلاحية المبيعات أو عرض الأرباح.
+            </div>
+          ) : reportState.status === 'loading' ? (
             <div className="py-8 text-center text-xs text-slate-400">جاري التحميل...</div>
           ) : reportState.status === 'error' ? (
             <div className="py-8 text-center text-xs text-rose-600 font-bold">تعذر تحميل بيانات الموديلات.</div>

@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   verifyStaffCaller,
-  canManageOrdersProfile,
-  canEditOrReturnOrdersAdminOrManager,
+  canViewProfitProfile,
+  canViewFinancialReportProfile,
   getSupabaseForUser,
 } from '@/lib/adminAuth';
 import { ProfitBasis, ProfitBucket } from '@/types';
@@ -30,11 +30,11 @@ function getCairoMonthStartIso(todayIso: string): string {
 
 export async function GET(req: NextRequest) {
   try {
-    // 1. Authenticate purely from Bearer JWT and require order/sales staff access
+    // 1. Authenticate purely from Bearer JWT and require profit permission or sales rep scope
     const auth = await verifyStaffCaller(
       req,
-      canManageOrdersProfile,
-      'تقرير الأرباح والمبيعات متاح للمدير أو مناديب المبيعات المصرح لهم فقط'
+      canViewFinancialReportProfile,
+      'تقرير الأرباح والمبيعات متاح للمدير أو لمن عنده صلاحية عرض الأرباح والتكلفة أو مناديب المبيعات المصرح لهم فقط'
     );
     if (!auth.ok) return auth.response;
     const { profile, token } = auth;
@@ -70,7 +70,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const hasFullProfitAccess = canEditOrReturnOrdersAdminOrManager(profile);
+    const hasFullProfitAccess = canViewProfitProfile(profile);
 
     if (hasFullProfitAccess) {
       const [periodsRes, invoicesRes, agentsRes, topModelsRes] = await Promise.all([

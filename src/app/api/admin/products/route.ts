@@ -1,13 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { verifyStaffCaller, canManageProductsProfile } from '@/lib/adminAuth';
+import { verifyStaffCaller, canManageProductsProfile, canViewProfitProfile } from '@/lib/adminAuth';
 
-// ── GET: Fetch internal cost_price map for authorized product managers/admins ──
+// ── GET: Fetch internal cost_price map for authorized profit/cost viewers ──
 export async function GET(request: NextRequest) {
   try {
     const auth = await verifyStaffCaller(
       request,
-      canManageProductsProfile,
-      'صلاحية مرفوضة: عرض التكلفة مقصور على مدير النظام أو صلاحية إدارة المنتجات'
+      canViewProfitProfile,
+      'صلاحية مرفوضة: عرض التكلفة مقصور على مدير النظام أو صلاحية عرض الأرباح والتكلفة'
     );
     if (!auth.ok) return auth.response;
 
@@ -70,7 +70,7 @@ export async function POST(request: NextRequest) {
       title_ar: String(title_ar).trim(),
       description_ar: description_ar?.trim() || null,
       price: Number(price) || 0,
-      cost_price: Number(cost_price) || 0,
+      cost_price: canViewProfitProfile(auth.profile) ? Number(cost_price) || 0 : 0,
       image_url: image_url || '/logo.png',
       gallery_urls: Array.isArray(gallery_urls) ? gallery_urls : [],
       is_exchange_only: Boolean(is_exchange_only),
@@ -142,7 +142,9 @@ export async function PATCH(request: NextRequest) {
     if (updates.title_ar !== undefined) updatePayload.title_ar = String(updates.title_ar).trim();
     if (updates.description_ar !== undefined) updatePayload.description_ar = updates.description_ar?.trim() || null;
     if (updates.price !== undefined) updatePayload.price = Number(updates.price) || 0;
-    if (updates.cost_price !== undefined) updatePayload.cost_price = Number(updates.cost_price) || 0;
+    if (updates.cost_price !== undefined && canViewProfitProfile(auth.profile)) {
+      updatePayload.cost_price = Number(updates.cost_price) || 0;
+    }
     if (updates.image_url !== undefined) updatePayload.image_url = updates.image_url || '/logo.png';
     if (updates.gallery_urls !== undefined) updatePayload.gallery_urls = Array.isArray(updates.gallery_urls) ? updates.gallery_urls : [];
     if (updates.is_exchange_only !== undefined) updatePayload.is_exchange_only = Boolean(updates.is_exchange_only);

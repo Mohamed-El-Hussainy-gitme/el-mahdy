@@ -70,6 +70,7 @@ export const DEFAULT_CUSTOM_ROLES: CustomRole[] = [
     can_manage_customers: true,
     can_manage_shortages: true,
     can_manage_settings: true,
+    can_view_profit: true,
   },
   {
     id: '00000008-0000-0000-0000-000000000002',
@@ -84,6 +85,7 @@ export const DEFAULT_CUSTOM_ROLES: CustomRole[] = [
     can_manage_customers: true,
     can_manage_shortages: true,
     can_manage_settings: false,
+    can_view_profit: false,
   },
   {
     id: '00000008-0000-0000-0000-000000000003',
@@ -98,6 +100,7 @@ export const DEFAULT_CUSTOM_ROLES: CustomRole[] = [
     can_manage_customers: false,
     can_manage_shortages: false,
     can_manage_settings: false,
+    can_view_profit: false,
   },
 ];
 
@@ -554,11 +557,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // Hydrate internal cost_price exclusively for authenticated admins / product managers (in-memory only)
+      // Hydrate internal cost_price exclusively for authenticated admins / profit viewers (in-memory only)
       const canSeeCosts =
         resolvedStaffProfile &&
         (resolvedStaffProfile.role === 'admin' ||
-          resolvedStaffProfile.custom_role?.can_manage_products === true);
+          resolvedStaffProfile.custom_role?.can_view_profit === true);
       if (canSeeCosts && activeSessionToken) {
         try {
           const costRes = await fetch('/api/admin/products', {
@@ -1121,7 +1124,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           staffSession.custom_role.can_manage_orders !== match.can_manage_orders ||
           staffSession.custom_role.can_manage_customers !== match.can_manage_customers ||
           staffSession.custom_role.can_manage_shortages !== match.can_manage_shortages ||
-          staffSession.custom_role.can_manage_settings !== match.can_manage_settings;
+          staffSession.custom_role.can_manage_settings !== match.can_manage_settings ||
+          staffSession.custom_role.can_view_profit !== match.can_view_profit;
 
         if (isDifferent) {
           const updated = { ...staffSession, custom_role: match };

@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { Product, Category, UserRole, UserProfile, CustomRole } from '@/types';
 import { validateProductData, calculateMatrixStockSummary } from '@/services/productService';
-import { canManageProducts } from '@/services/authService';
+import { canManageProducts, canViewProfit } from '@/services/authService';
 import { uploadProductImage } from '@/lib/storage';
 
 interface ProductManagerProps {
@@ -80,6 +80,7 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
   const csvInputRef = React.useRef<HTMLInputElement>(null);
 
   const isAdmin = canManageProducts(currentRole, staffProfile, customRoles);
+  const canSeeCosts = canViewProfit(currentRole, staffProfile, customRoles);
 
   const filteredProducts = useMemo(() => {
     if (!searchQuery.trim()) return products;
@@ -161,15 +162,27 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
   };
 
   const handleExportCSV = () => {
-    const headers = ['sku', 'title_ar', 'price', 'cost_price', 'is_featured', 'has_matrix'];
-    const rows = products.map((p) => [
-      `"${p.sku}"`,
-      `"${p.title_ar.replace(/"/g, '""')}"`,
-      p.price,
-      p.cost_price || 0,
-      p.is_featured ? 'true' : 'false',
-      p.has_compatibility_matrix ? 'true' : 'false',
-    ]);
+    const headers = canSeeCosts
+      ? ['sku', 'title_ar', 'price', 'cost_price', 'is_featured', 'has_matrix']
+      : ['sku', 'title_ar', 'price', 'is_featured', 'has_matrix'];
+    const rows = products.map((p) =>
+      canSeeCosts
+        ? [
+            `"${p.sku}"`,
+            `"${p.title_ar.replace(/"/g, '""')}"`,
+            p.price,
+            p.cost_price || 0,
+            p.is_featured ? 'true' : 'false',
+            p.has_compatibility_matrix ? 'true' : 'false',
+          ]
+        : [
+            `"${p.sku}"`,
+            `"${p.title_ar.replace(/"/g, '""')}"`,
+            p.price,
+            p.is_featured ? 'true' : 'false',
+            p.has_compatibility_matrix ? 'true' : 'false',
+          ]
+    );
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -197,7 +210,7 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
           const pSku = parts[0] || ('MH-' + Math.floor(10000 + Math.random() * 90000));
           const pTitle = parts[1];
           const pPrice = parseFloat(parts[2]) || 0;
-          const pCost = parseFloat(parts[3]) || 0;
+          const pCost = canSeeCosts ? parseFloat(parts[3]) || 0 : 0;
           onAddProduct({
             sku: pSku,
             title_ar: pTitle,
@@ -222,12 +235,11 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
     e.preventDefault();
     if (isSaving) return;
 
-    const productPayload = {
+    const productPayload: Record<string, any> = {
       sku: sku.trim(),
       title_ar: titleAr.trim(),
       description_ar: descAr.trim(),
       price: Number(price),
-      cost_price: Number(costPrice) || 0,
       image_url: imageUrl.trim(),
       gallery_urls: galleryUrls,
       is_exchange_only: isExchangeOnly,
@@ -236,8 +248,11 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
       has_compatibility_matrix: hasMatrix,
       category_ids: selectedCategoryIds,
     };
+    if (canSeeCosts) {
+      productPayload.cost_price = Number(costPrice) || 0;
+    }
 
-    const validation = validateProductData(productPayload);
+    const validation = validateProductData(productPayload as any);
     if (!validation.valid) {
       alert(validation.errors.join('\n'));
       return;
@@ -361,7 +376,7 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
                 <th className="p-3.5">المنتج</th>
                 <th className="p-3.5">كود SKU</th>
                 <th className="p-3.5">سعر البيع (ج.م)</th>
-                {isAdmin && <th className="p-3.5">التكلفة والهامش</th>}
+                {canSeeCosts && <th className="p-3.5">التكلفة والهامش</th>}
                 <th className="p-3.5">التصنيفات المربوطة</th>
                 <th className="p-3.5">مصفوفة التوافق</th>
                 <th className="p-3.5">الحالة والخصائص</th>
@@ -372,7 +387,7 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 9 : 7} className="text-center py-12 text-slate-400">
+                  <td colSpan={7 + (canSeeCosts ? 1 : 0) + (isAdmin ? 1 : 0)} className="text-center py-12 text-slate-400">
                     لا توجد منتجات مطابقة لعملية البحث.
                   </td>
                 </tr>
@@ -411,8 +426,8 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
                         {p.price.toFixed(2)} ج.م
                       </td>
 
-                      {/* Cost Price & Margin (Admin Only) */}
-                      {isAdmin && (
+                      {/* Cost Price & Margin (Admin / Profit Viewers Only) */}
+                      {canSeeCosts && (
                         <td className="p-3.5 whitespace-nowrap">
                           {p.cost_price !== undefined && p.cost_price > 0 ? (
                             <>
@@ -727,7 +742,7 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
               </div>
 
               {/* Price, Cost Price & Margin */}
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className={`grid ${canSeeCosts ? 'grid-cols-3' : 'grid-cols-1'} gap-2.5`}>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">سعر البيع (ج.م) *</label>
                   <input
@@ -741,23 +756,27 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
                     required
                   />
                 </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">سعر التكلفة (ج.م)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={costPrice}
-                    onChange={(e) => setCostPrice(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-[#0099DD] font-bold text-slate-700 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">هامش الربح</label>
-                  <div className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-emerald-700 text-center text-xs h-[38px] flex items-center justify-center">
-                    {price > 0 && costPrice > 0 ? `${(((price - costPrice) / price) * 100).toFixed(1)}%` : '-'}
-                  </div>
-                </div>
+                {canSeeCosts && (
+                  <>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">سعر التكلفة (ج.م)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={costPrice}
+                        onChange={(e) => setCostPrice(parseFloat(e.target.value) || 0)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-[#0099DD] font-bold text-slate-700 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">هامش الربح</label>
+                      <div className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-emerald-700 text-center text-xs h-[38px] flex items-center justify-center">
+                        {price > 0 && costPrice > 0 ? `${(((price - costPrice) / price) * 100).toFixed(1)}%` : '-'}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div>

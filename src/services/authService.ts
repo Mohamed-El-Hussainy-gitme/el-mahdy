@@ -113,6 +113,17 @@ export function canManageCustomers(role: UserRole | undefined, profile?: UserPro
 }
 
 /**
+ * Profit & cost visibility permissions (Admin or explicit can_view_profit).
+ */
+export function canViewProfit(role: UserRole | undefined, profile?: UserProfile | null, customRoles?: CustomRole[]): boolean {
+  if (role === 'admin' || profile?.role === 'admin') return true;
+  const cr = resolveCustomRole(profile, customRoles);
+  if (cr?.can_view_profit === true) return true;
+  if ((profile as any)?.can_view_profit === true) return true;
+  return false;
+}
+
+/**
  * Store settings permissions.
  */
 export function canManageSettings(role: UserRole | undefined, profile?: UserProfile | null, customRoles?: CustomRole[]): boolean {
@@ -167,7 +178,8 @@ export function getAllowedAdminRoutes(role: UserRole | undefined, profile?: User
   // If custom role permissions are resolved
   const cr = resolveCustomRole(profile, customRoles);
   if (cr) {
-    const routes = ['/admin'];
+    const routes: string[] = [];
+    if (cr.can_view_profit || cr.can_receive_customers) routes.push('/admin');
     if (cr.can_manage_orders || cr.can_receive_customers) routes.push('/admin/orders');
     if (cr.can_manage_products) routes.push('/admin/products');
     if (cr.can_manage_categories) routes.push('/admin/categories');

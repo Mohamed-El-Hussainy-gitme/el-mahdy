@@ -13,6 +13,7 @@ export interface CustomRole {
   can_manage_customers: boolean;
   can_manage_shortages: boolean;
   can_manage_settings: boolean;
+  can_view_profit: boolean;
   created_at?: string;
   updated_at?: string;
 }
