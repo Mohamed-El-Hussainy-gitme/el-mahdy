@@ -15,13 +15,33 @@
 
 begin;
 
--- ── 1. Add independent `can_view_profit` column (OFF by default) ───────────
-alter table public.custom_roles
-  add column if not exists can_view_profit boolean not null default false;
+-- ── 1. Add independent `can_view_profit` column once (OFF by default) ──────
+do $$
+declare
+  v_col_exists boolean;
+begin
+  select exists (
+    select 1 from information_schema.columns
+     where table_schema = 'public'
+       and table_name   = 'custom_roles'
+       and column_name  = 'can_view_profit'
+  ) into v_col_exists;
 
--- Keep it disabled for all existing non-admin roles and enable only for Admin
-update public.custom_roles
-   set can_view_profit = (name_ar = 'مدير النظام (Admin)');
+  if not v_col_exists then
+    alter table public.custom_roles
+      add column can_view_profit boolean not null default false;
+
+    -- One-time initial seed: enable ONLY for system Admin on first run
+    update public.custom_roles
+       set can_view_profit = (name_ar = 'مدير النظام (Admin)');
+  else
+    -- On re-runs, keep Admin enabled without resetting custom role grants
+    update public.custom_roles
+       set can_view_profit = true
+     where name_ar = 'مدير النظام (Admin)'
+       and can_view_profit = false;
+  end if;
+end $$;
 
 -- ── 2. Support `can_view_profit` in current_user_custom_role_permission() ──────
 create or replace function public.current_user_custom_role_permission(p_permission text)
@@ -252,6 +272,67 @@ $$;
 
 revoke all on function public.rpt_profit_by_agent(date, date, text) from public, anon;
 grant execute on function public.rpt_profit_by_agent(date, date, text) to authenticated;
+
+-- ── 3D. rpt_top_models(): include `can_view_profit` in full-scope access ─────
+create or replace function public.rpt_top_models(
+  p_limit integer default 5
+)
+returns table (
+  model_name text,
+  quantity   integer,
+  revenue    numeric
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_role  text;
+  v_my_id uuid;
+  v_full  boolean;
+begin
+  v_role := public.current_user_role();
+  v_full := (
+    v_role = 'admin'
+    or public.current_user_custom_role_permission('can_view_profit')
+    or public.current_user_custom_role_permission('can_manage_orders')
+  );
+
+  if not (
+    v_full
+    or v_role = 'sales_agent'
+    or public.current_user_custom_role_permission('can_receive_customers')
+  ) then
+    raise exception 'غير مصرح لك بعرض الموديلات الأكثر طلباً';
+  end if;
+
+  if not v_full then
+    select id into v_my_id
+      from public.user_profiles
+     where auth_user_id = auth.uid() and is_active = true
+     limit 1;
+  end if;
+
+  return query
+  select
+    mm.model_name,
+    sum(case when e.event_kind = 'sale' then e.quantity else -e.quantity end)::integer as quantity,
+    sum(e.revenue_delta) as revenue
+    from public.profit_events e
+    join public.order_items oi on oi.id = e.order_item_id
+    join public.master_models mm on mm.id = oi.model_id
+   where oi.model_id is not null
+     and (v_full or e.sales_agent_id = v_my_id)
+   group by mm.model_name
+  having sum(case when e.event_kind = 'sale' then e.quantity else -e.quantity end) > 0
+   order by quantity desc, revenue desc
+   limit greatest(1, coalesce(p_limit, 5));
+end;
+$$;
+
+revoke all on function public.rpt_top_models(integer) from public, anon;
+grant execute on function public.rpt_top_models(integer) to authenticated;
 
 notify pgrst, 'reload schema';
 

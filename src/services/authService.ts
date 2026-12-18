@@ -118,9 +118,7 @@ export function canManageCustomers(role: UserRole | undefined, profile?: UserPro
 export function canViewProfit(role: UserRole | undefined, profile?: UserProfile | null, customRoles?: CustomRole[]): boolean {
   if (role === 'admin' || profile?.role === 'admin') return true;
   const cr = resolveCustomRole(profile, customRoles);
-  if (cr?.can_view_profit === true) return true;
-  if ((profile as any)?.can_view_profit === true) return true;
-  return false;
+  return cr?.can_view_profit === true;
 }
 
 /**
@@ -215,10 +213,10 @@ export function getAllowedAdminRoutes(role: UserRole | undefined, profile?: User
 /**
  * Returns the default landing route for each role.
  */
-export function getDefaultAdminRoute(role: UserRole | undefined, profile?: UserProfile | null, customRoles?: CustomRole[]): string {
+export function getDefaultAdminRoute(role: UserRole | undefined, profile?: UserProfile | null, customRoles?: CustomRole[]): string | null {
   const routes = getAllowedAdminRoutes(role, profile, customRoles);
   if (routes.includes('/admin')) return '/admin';
-  return routes[0] || '/admin/orders';
+  return routes[0] || null;
 }
 
 /**

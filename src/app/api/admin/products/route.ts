@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyStaffCaller, canManageProductsProfile, canViewProfitProfile } from '@/lib/adminAuth';
 
+const PUBLIC_PRODUCT_COLUMNS =
+  'id, sku, title_ar, description_ar, image_url, gallery_urls, price, is_exchange_only, is_featured, is_active, has_compatibility_matrix, created_at, updated_at' as const;
+
 // ── GET: Fetch internal cost_price map for authorized profit/cost viewers ──
 export async function GET(request: NextRequest) {
   try {
@@ -65,12 +68,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'يرجى استكمال البيانات الإلزامية للمنتج (SKU، الاسم، السعر)' }, { status: 400 });
     }
 
+    const canSeeCost = canViewProfitProfile(auth.profile);
+
     const insertPayload: Record<string, any> = {
       sku: String(sku).trim(),
       title_ar: String(title_ar).trim(),
       description_ar: description_ar?.trim() || null,
       price: Number(price) || 0,
-      cost_price: canViewProfitProfile(auth.profile) ? Number(cost_price) || 0 : 0,
+      cost_price: canSeeCost ? Number(cost_price) || 0 : 0,
       image_url: image_url || '/logo.png',
       gallery_urls: Array.isArray(gallery_urls) ? gallery_urls : [],
       is_exchange_only: Boolean(is_exchange_only),
@@ -84,11 +89,10 @@ export async function POST(request: NextRequest) {
       insertPayload.id = id;
     }
 
-    const { data: newProduct, error: insertErr } = await supabaseAdmin
-      .from('products')
-      .insert(insertPayload)
-      .select()
-      .single();
+    const insertQuery = supabaseAdmin.from('products').insert(insertPayload);
+    const { data: newProduct, error: insertErr } = canSeeCost
+      ? await insertQuery.select('*').single()
+      : await insertQuery.select(PUBLIC_PRODUCT_COLUMNS).single();
 
     if (insertErr) {
       return NextResponse.json({ success: false, error: `فشل إنشاء المنتج: ${insertErr.message}` }, { status: 500 });
@@ -134,6 +138,7 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'معرف المنتج مطلوب (id)' }, { status: 400 });
     }
 
+    const canSeeCost = canViewProfitProfile(auth.profile);
     const updatePayload: Record<string, any> = {
       updated_at: new Date().toISOString(),
     };
@@ -142,7 +147,7 @@ export async function PATCH(request: NextRequest) {
     if (updates.title_ar !== undefined) updatePayload.title_ar = String(updates.title_ar).trim();
     if (updates.description_ar !== undefined) updatePayload.description_ar = updates.description_ar?.trim() || null;
     if (updates.price !== undefined) updatePayload.price = Number(updates.price) || 0;
-    if (updates.cost_price !== undefined && canViewProfitProfile(auth.profile)) {
+    if (updates.cost_price !== undefined && canSeeCost) {
       updatePayload.cost_price = Number(updates.cost_price) || 0;
     }
     if (updates.image_url !== undefined) updatePayload.image_url = updates.image_url || '/logo.png';
@@ -152,12 +157,10 @@ export async function PATCH(request: NextRequest) {
     if (updates.is_active !== undefined) updatePayload.is_active = Boolean(updates.is_active);
     if (updates.has_compatibility_matrix !== undefined) updatePayload.has_compatibility_matrix = Boolean(updates.has_compatibility_matrix);
 
-    const { data: updatedProduct, error: updateErr } = await supabaseAdmin
-      .from('products')
-      .update(updatePayload)
-      .eq('id', id)
-      .select()
-      .single();
+    const updateQuery = supabaseAdmin.from('products').update(updatePayload).eq('id', id);
+    const { data: updatedProduct, error: updateErr } = canSeeCost
+      ? await updateQuery.select('*').single()
+      : await updateQuery.select(PUBLIC_PRODUCT_COLUMNS).single();
 
     if (updateErr) {
       return NextResponse.json({ success: false, error: `فشل تعديل المنتج: ${updateErr.message}` }, { status: 500 });

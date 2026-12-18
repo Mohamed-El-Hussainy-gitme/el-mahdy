@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '@/context/StoreContext';
 import { isSupabaseConfigured } from '@/lib/supabase';
-import { canViewDashboard, canAccessAdminRoute, getDefaultAdminRoute } from '@/services/authService';
+import { canViewDashboard, canAccessAdminRoute, getAllowedAdminRoutes, getDefaultAdminRoute } from '@/services/authService';
 import { filterOrdersForRole } from '@/services/orderService';
 import { StaffHeader } from '@/components/admin/StaffHeader';
 import { UserRole } from '@/types';
@@ -32,12 +32,19 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     ? 'warehouse_preparer'
     : (staffSession?.role as UserRole);
 
+  const allowedRoutes = React.useMemo(
+    () => (staffSession ? getAllowedAdminRoutes(userRole, staffSession, customRoles) : []),
+    [userRole, staffSession, customRoles]
+  );
+
   // Dynamic route security guard: smoothly redirect users if they navigate to an unauthorized path
   React.useEffect(() => {
     if (staffSession && pathname && !pathname.startsWith('/admin/login')) {
       if (!canAccessAdminRoute(userRole, pathname, staffSession, customRoles)) {
         const fallback = getDefaultAdminRoute(userRole, staffSession, customRoles);
-        router.replace(fallback);
+        if (fallback && fallback !== pathname) {
+          router.replace(fallback);
+        }
       }
     }
   }, [staffSession, userRole, pathname, router, customRoles]);
@@ -89,6 +96,55 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             </Link>
           </div>
         </div>
+      </div>
+    );
+  }
+
+  // Guard: Authenticated custom/staff role with zero permitted admin routes
+  if (allowedRoutes.length === 0) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 font-sans" dir="rtl">
+        <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-8 border border-slate-200 text-center space-y-4">
+          <div className="w-16 h-16 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto border border-amber-200">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <h1 className="text-xl font-extrabold text-slate-900">لا توجد صلاحيات مفعّلة لحسابك</h1>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            جميع صلاحيات لوحة الإدارة مغلقة حالياً على الدور الوظيفي الخاص بك. يرجى مراجعة مدير النظام لتفعيل الصلاحيات المطلوبة.
+          </p>
+          <div className="pt-2 flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                staffLogout();
+                router.push('/admin/login');
+              }}
+              className="bg-slate-800 hover:bg-slate-900 text-white py-2.5 rounded-xl text-xs font-bold shadow-sm transition"
+            >
+              تسجيل الخروج
+            </button>
+            <Link
+              href="/"
+              className="border border-slate-200 text-slate-600 hover:bg-slate-50 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5"
+            >
+              <ArrowRight className="w-4 h-4" />
+              <span>العودة للمتجر الرئيسي</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Prevent flashing unpermitted route content while redirecting to fallback route
+  if (
+    pathname &&
+    !pathname.startsWith('/admin/login') &&
+    !canAccessAdminRoute(userRole, pathname, staffSession, customRoles)
+  ) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 font-sans" dir="rtl">
+        <div className="w-8 h-8 border-2 border-[#0099DD] border-t-transparent rounded-full animate-spin" />
       </div>
     );
   }

@@ -93,10 +93,11 @@ export async function GET(req: NextRequest) {
         supabaseUser.rpc('rpt_top_models', { p_limit: 5 }),
       ]);
 
-      if (periodsRes.error) {
-        console.error('rpt_profit RPC error:', periodsRes.error);
+      const rpcError = periodsRes.error || invoicesRes.error || agentsRes.error || topModelsRes.error;
+      if (rpcError) {
+        console.error('profit report RPC error:', rpcError);
         return NextResponse.json(
-          { success: false, error: periodsRes.error.message },
+          { success: false, error: rpcError.message },
           { status: 403 }
         );
       }
@@ -200,9 +201,10 @@ export async function GET(req: NextRequest) {
       supabaseUser.rpc('rpt_top_models', { p_limit: 5 }),
     ]);
 
-    if (repRes.error) {
-      console.error('rpt_sales_agent_revenue RPC error:', repRes.error);
-      return NextResponse.json({ success: false, error: repRes.error.message }, { status: 403 });
+    const repRpcError = repRes.error || topModelsRes.error;
+    if (repRpcError) {
+      console.error('sales agent report RPC error:', repRpcError);
+      return NextResponse.json({ success: false, error: repRpcError.message }, { status: 403 });
     }
 
     const periods = (repRes.data || []).map((r: any) => ({
