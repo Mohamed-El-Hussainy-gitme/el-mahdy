@@ -7,6 +7,7 @@ import { ProductManager } from '@/components/admin/ProductManager';
 export default function AdminProductsPage() {
   const {
     products,
+    isCategoryLinksReady,
     categories,
     staffSession,
     customRoles,
@@ -21,6 +22,7 @@ export default function AdminProductsPage() {
   return (
     <ProductManager
       products={products}
+      isCategoryLinksReady={isCategoryLinksReady}
       categories={categories}
       currentRole={staffSession.role}
       staffProfile={staffSession}

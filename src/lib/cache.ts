@@ -57,7 +57,7 @@ export const clientCache = new TtlCache();
 
 // Well-known cache keys
 export const CACHE_KEYS = {
-  PRODUCTS: 'catalog:products',
+  PRODUCTS: 'catalog:products:v2',
   CATEGORIES: 'catalog:categories',
   MODELS: 'catalog:models',
   ORDERS_ADMIN: 'admin:orders',

@@ -39,6 +39,7 @@ interface ProductManagerProps {
   onUpdateProduct: (id: string, updates: Partial<Product>) => void | Promise<void>;
   onDeleteProduct: (id: string) => any;
   onToggleActive?: (id: string, active: boolean) => void | Promise<void>;
+  isCategoryLinksReady?: boolean;
 }
 
 export const ProductManager: React.FC<ProductManagerProps> = ({
@@ -51,6 +52,7 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
   onUpdateProduct,
   onDeleteProduct,
   onToggleActive,
+  isCategoryLinksReady = true,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -246,8 +248,10 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
       is_featured: isFeatured,
       is_active: true,
       has_compatibility_matrix: hasMatrix,
-      category_ids: selectedCategoryIds,
     };
+    if (!editingProduct || isCategoryLinksReady) {
+      productPayload.category_ids = selectedCategoryIds;
+    }
     if (canSeeCosts) {
       productPayload.cost_price = Number(costPrice) || 0;
     }

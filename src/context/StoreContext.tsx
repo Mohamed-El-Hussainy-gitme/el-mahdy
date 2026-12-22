@@ -120,6 +120,7 @@ interface StoreContextType {
 
   // Products & CRUD
   products: Product[];
+  isCategoryLinksReady: boolean;
   addProduct: (product: {
     sku: string;
     title_ar: string;
@@ -284,6 +285,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   // Pure state initialization — starts empty and hydrates live from Supabase
   const [categories, setCategories] = useState<Category[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [isCategoryLinksReady, setIsCategoryLinksReady] = useState<boolean>(false);
   const [masterModels, setMasterModels] = useState<MasterModel[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [shortages, setShortages] = useState<ShortageRequest[]>([]);
@@ -496,8 +498,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       if (!assembledFromCache) {
         const [
-          { data: dbProducts },
-          { data: dbProdCats },
+          { data: dbProducts, error: productsError },
+          { data: dbProdCatLinks, error: linksError },
           { data: dbMatrix },
         ] = await Promise.all([
           // Explicit public product columns (never select cost_price on public storefront queries)
@@ -505,17 +507,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             .from('products')
             .select('id, sku, title_ar, description_ar, image_url, gallery_urls, price, is_exchange_only, is_featured, is_active, has_compatibility_matrix, created_at, updated_at')
             .order('created_at', { ascending: false }),
-          supabase.from('product_categories').select('*'),
+          supabase.rpc('catalogue_links'),
           supabase.from('product_model_matrix').select('*, master_models(*)'),
         ]);
 
-        if (dbProducts && dbProducts.length > 0) {
+        const validLinks =
+          !linksError &&
+          dbProdCatLinks !== null &&
+          typeof dbProdCatLinks === 'object' &&
+          !Array.isArray(dbProdCatLinks)
+            ? (dbProdCatLinks as Record<string, string[]>)
+            : null;
+
+        if (!validLinks) {
+          console.error('Failed to load catalogue_links RPC; refusing to overwrite product categories:', linksError);
+          setIsCategoryLinksReady(false);
+        } else if (!productsError && dbProducts && dbProducts.length > 0) {
           const assembledProducts: Product[] = dbProducts.map((p) => {
-            const catIds = dbProdCats
-              ? dbProdCats
-                  .filter((pc: { product_id: string }) => pc.product_id === p.id)
-                  .map((pc: { category_id: string }) => pc.category_id)
-              : [];
+            const catIds = Array.isArray(validLinks[p.id]) ? validLinks[p.id] : [];
 
             const matrixItems: ProductModelMatrixItem[] = dbMatrix
               ? dbMatrix
@@ -552,9 +561,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           });
 
           setProducts(assembledProducts);
+          setIsCategoryLinksReady(true);
           clientCache.set(CACHE_KEYS.PRODUCTS, assembledProducts);
           try { localStorage.setItem('mh_mahdy_products', JSON.stringify(assembledProducts)); } catch {}
         }
+      } else {
+        setIsCategoryLinksReady(true);
       }
 
       // Hydrate internal cost_price exclusively for authenticated admins / profit viewers (in-memory only)
@@ -1064,6 +1076,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const debouncedRefresh = () => {
         if (catalogDebounceTimer) clearTimeout(catalogDebounceTimer);
         catalogDebounceTimer = setTimeout(() => {
+          invalidateCatalogCache();
           refreshData();
         }, 1200); // 1.2s debounce — batches rapid successive changes
       };
@@ -1090,6 +1103,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         .channel('live-catalog')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, debouncedRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'categories' }, debouncedRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'product_categories' }, debouncedRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'product_model_matrix' }, debouncedRefresh)
         .subscribe();
 
@@ -3462,6 +3476,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setSelectedCategorySlug,
 
         products,
+        isCategoryLinksReady,
         addProduct,
         updateProduct,
         deleteProduct,

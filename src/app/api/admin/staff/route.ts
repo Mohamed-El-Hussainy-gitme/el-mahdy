@@ -455,7 +455,32 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'الموظف غير موجود أو تم حذفه مسبقاً' }, { status: 404 });
     }
 
-    // 1. Unlink from assigned customers and orders safely
+    // 1. Block hard deletion if employee has immutable profit_events ledger records
+    //    (must run BEFORE unlinking customers/orders or deleting the auth user!)
+    const { count: profitEventsCount, error: profitEventsErr } = await supabaseAdmin
+      .from('profit_events')
+      .select('id', { count: 'exact', head: true })
+      .eq('sales_agent_id', id);
+
+    if (profitEventsErr) {
+      return NextResponse.json(
+        { success: false, error: `تعذر التحقق من سجل الأرباح قبل الحذف: ${profitEventsErr.message}` },
+        { status: 500 }
+      );
+    }
+
+    if ((profitEventsCount ?? 0) > 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'لا يمكن حذف هذا الموظف نهائياً لأن لديه مبيعات أو مرتجعات مسجلة في دفتر الأرباح (profit_events). استخدم خيار "تعطيل الحساب" بدلاً من الحذف للحفاظ على دقة التقارير.',
+        },
+        { status: 400 }
+      );
+    }
+
+    // 2. Unlink from assigned customers and orders safely
     await supabaseAdmin
       .from('user_profiles')
       .update({ assigned_sales_rep_id: null })
@@ -466,16 +491,8 @@ export async function DELETE(request: NextRequest) {
       .update({ sales_agent_id: null })
       .eq('sales_agent_id', id);
 
-    // 2. Delete auth user if exists
-    if (targetProfile.auth_user_id) {
-      try {
-        await supabaseAdmin.auth.admin.deleteUser(targetProfile.auth_user_id);
-      } catch (authDelErr) {
-        console.warn('Notice: auth user deletion warning:', authDelErr);
-      }
-    }
-
-    // 3. Delete profile from user_profiles
+    // 3. Delete profile from user_profiles BEFORE deleting auth user
+    //    so any DB constraint failure never leaves an orphaned deleted auth account
     const { error: deleteError } = await supabaseAdmin
       .from('user_profiles')
       .delete()
@@ -483,6 +500,15 @@ export async function DELETE(request: NextRequest) {
 
     if (deleteError) {
       return NextResponse.json({ success: false, error: `فشل حذف الموظف من قاعدة البيانات: ${deleteError.message}` }, { status: 500 });
+    }
+
+    // 4. Delete auth user if exists
+    if (targetProfile.auth_user_id) {
+      try {
+        await supabaseAdmin.auth.admin.deleteUser(targetProfile.auth_user_id);
+      } catch (authDelErr) {
+        console.warn('Notice: auth user deletion warning:', authDelErr);
+      }
     }
 
     return NextResponse.json({
